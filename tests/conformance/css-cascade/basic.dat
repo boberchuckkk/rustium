@@ -1,0 +1,136 @@
+# CSS cascade corpus: origins, specificity, source order, !important.
+# Generated corpus (hand-computed expectations); see README.md for the
+# format and provenance. Assertions reference elements by id.
+# The UA stylesheet (body margin 8px; head/title/style/script/meta/link
+# display:none) participates in every case.
+
+#description normal author declarations beat normal UA declarations
+#html
+<body id="b"><p id="p">x</p></body>
+#css
+body { margin: 0; }
+#styles
+b: margin-top=0
+
+#description unoverridden UA declarations persist alongside author rules
+#html
+<body id="b"><p id="p">x</p></body>
+#css
+p { color: red; }
+#styles
+p: color=#ff0000ff
+b: margin-top=8
+b: display=block
+
+#description an id selector beats a class selector
+#html
+<p id="t" class="c">x</p>
+#css
+#t { color: blue; }
+.c { color: green; }
+#styles
+t: color=#0000ffff
+
+#description a class selector beats a tag selector
+#html
+<p id="t" class="c">x</p>
+#css
+p { color: blue; }
+.c { color: green; }
+#styles
+t: color=#008000ff
+
+#description later source order wins between equal selectors
+#html
+<p id="t">x</p>
+#css
+p { color: blue; }
+p { color: green; }
+#styles
+t: color=#008000ff
+
+#description a complex selector's higher specificity wins
+#html
+<div id="d"><p id="t" class="x">x</p></div>
+#css
+div p { color: blue; }
+p.x { color: green; }
+#styles
+t: color=#008000ff
+
+#description !important beats a higher-specificity normal declaration
+#html
+<p id="t">x</p>
+#css
+#t { color: blue; }
+p { color: red !important; }
+#styles
+t: color=#ff0000ff
+
+#description between two !important declarations, later source order wins
+#html
+<p id="t">x</p>
+#css
+p { color: red !important; }
+p { color: green !important; }
+#styles
+t: color=#008000ff
+
+#description a normal declaration never beats an !important one
+#html
+<p id="t">x</p>
+#css
+p { color: red !important; }
+p { color: green; }
+#styles
+t: color=#ff0000ff
+
+#description an !important author margin overrides the UA body margin
+#html
+<body id="b">x</body>
+#css
+body { margin: 0 !important; }
+#styles
+b: margin-top=0
+
+#description margin shorthand with four values
+#html
+<p id="t">x</p>
+#css
+#t { margin: 1px 2px 3px 4px; }
+#styles
+t: margin-top=1
+t: margin-right=2
+t: margin-bottom=3
+t: margin-left=4
+
+#description margin shorthand with two values
+#html
+<p id="t">x</p>
+#css
+#t { margin: 5px 6px; }
+#styles
+t: margin-top=5
+t: margin-right=6
+t: margin-bottom=5
+t: margin-left=6
+
+#description padding shorthand with three values
+#html
+<p id="t">x</p>
+#css
+#t { padding: 1px 2px 3px; }
+#styles
+t: padding-top=1
+t: padding-right=2
+t: padding-bottom=3
+t: padding-left=2
+
+#description display: none cascades per element, not to children
+#html
+<div id="a"><div id="t" class="h">x</div></div>
+#css
+.h { display: none; }
+#styles
+t: display=none
+a: display=block

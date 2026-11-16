@@ -1,0 +1,118 @@
+[workspace]
+resolver = "3"
+members = [
+    "apps/rustium-test-browser",
+    "benches/rustium-bench",
+    "crates/rustium-core",
+    "crates/rustium-css",
+    "crates/rustium-dom",
+    "crates/rustium-html",
+    "crates/rustium-js",
+    "crates/rustium-layout",
+    "crates/rustium-network",
+    "crates/rustium-platform",
+    "crates/rustium-renderer",
+    "crates/rustium-security",
+    "crates/rustium-shell",
+    "crates/rustium-storage",
+    "crates/rustium-style",
+    "crates/rustium-text",
+    "crates/rustium-webapi",
+    "tests/conformance",
+    "tests/integration",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+# Declared MSRV (not a toolchain pin; `rust-toolchain.toml` pins `stable`).
+# 1.87 since Phase 5: `wgpu` 30 (ADR-0010) requires rustc >= 1.87.
+rust-version = "1.87"
+license = "MIT OR Apache-2.0"
+
+# Shared dependency management.
+#
+# Policy (see docs/dependencies.md):
+# - Every third-party dependency must be declared here once and referenced
+#   from member crates via `{ workspace = true }`, so versions are pinned
+#   in exactly one place.
+# - A dependency must only be added with a written architectural
+#   justification in its ADR or in docs/dependencies.md.
+# - Dependencies that can perform network requests, collect telemetry or
+#   bundle analytics must not be added unless their behavior is fully
+#   understood and disabled.
+[workspace.dependencies]
+rustium-core = { path = "crates/rustium-core" }
+rustium-css = { path = "crates/rustium-css" }
+rustium-dom = { path = "crates/rustium-dom" }
+rustium-html = { path = "crates/rustium-html" }
+rustium-js = { path = "crates/rustium-js" }
+rustium-layout = { path = "crates/rustium-layout" }
+rustium-network = { path = "crates/rustium-network" }
+rustium-platform = { path = "crates/rustium-platform" }
+rustium-renderer = { path = "crates/rustium-renderer" }
+rustium-security = { path = "crates/rustium-security" }
+rustium-shell = { path = "crates/rustium-shell" }
+rustium-storage = { path = "crates/rustium-storage" }
+rustium-style = { path = "crates/rustium-style" }
+rustium-text = { path = "crates/rustium-text" }
+rustium-webapi = { path = "crates/rustium-webapi" }
+
+# Error model used across all crates. Justification: de-facto standard,
+# zero-cost derive-based error types, no unsafe, no I/O, no telemetry.
+thiserror = "2"
+
+# Benchmarking. Justification: de-facto standard for stable, statistical
+# performance measurements; used only by the `rustium-bench` crate.
+criterion = "0.7"
+
+# HTML5 parsing (ADR-0004, adopted 2026-11-12). Servo-organization project,
+# actively maintained (0.40.1, 2026-09-14), MIT OR Apache-2.0, pure Rust,
+# no network or telemetry surface. Owns tokenization/tree-construction
+# correctness; Rustium owns the DOM the sink builds.
+html5ever = "0.40"
+
+# PNG encoding (Phase 1 raster output). De-facto standard pure-Rust PNG
+# codec, actively maintained (0.18.1, 2026-02-14), MIT OR Apache-2.0,
+# no network surface. Used for test/inspection output only, never runtime.
+png = "0.18"
+
+# Font loading, scaling and rasterization (ADR-0009, adopted 2026-11-16).
+# Pure Rust, Apache-2.0, actively maintained (0.2.32, 2025-09-28), no
+# network surface. Provides outline rasterization with per-pixel
+# coverage; Rustium owns the font data and the metric API around it.
+ab_glyph = "0.2"
+
+# GPU rendering backend (ADR-0010, adopted 2026-11-16). Pure Rust, actively
+# maintained (30.0.2, 2026-11-12), MIT OR Apache-2.0, no network surface.
+# Used by the Phase 5 compute-shader compositor and surface presentation
+# in `rustium-renderer`. MSRV consequence: workspace `rust-version` = 1.87.
+wgpu = "30"
+
+# Blocking on wgpu's asynchronous init in the renderer's synchronous paint
+# API (ADR-0010). A ~200-line helper, no unsafe, no I/O, no network.
+pollster = "0.4"
+
+# Windowing for the live-window path (ADR-0010). Owned by
+# `rustium-platform` behind the `winit` feature: the test browser drives
+# the event loop, the engine sees only the `WindowHost` trait. Stable
+# 0.30.13 (0.31 is beta — deliberately not adopted), Apache-2.0, pure Rust.
+winit = "0.30"
+
+# Raw window/display handle types used in the `WindowHost` trait
+# (ADR-0010). The exact version already required transitively by both
+# `wgpu` and `winit`; pinning it once keeps the trait ABI-compatible
+# with both. Pure Rust, MIT OR Apache-2.0, no I/O.
+raw-window-handle = "0.6"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+rust_2024_compatibility = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"

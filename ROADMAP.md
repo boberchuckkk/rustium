@@ -1,0 +1,243 @@
+# Rustium Roadmap
+
+Status: living document. Phases are small, deliver compiling code with tests
+and documentation, and end with explicit exit criteria. No phase starts
+without the previous phase's criteria being met.
+
+Delivery philosophy: incremental MVP. Every phase produces a working,
+measurable slice of the pipeline — never a big-bang implementation, never
+stub modules pretending to work.
+
+## Phase 0 — Foundation (complete when this repository is approved)
+
+Established:
+
+- Cargo workspace with all engine crates declared and compiling.
+- Shared dependency management (`[workspace.dependencies]`) and lint
+  policy (`[workspace.lints]`, rustfmt, clippy as errors in CI).
+- Unit tests in `rustium-core`/`rustium-shell`; workspace integration
+  tests (`tests/integration`); baseline benchmark suite
+  (`benches/rustium-bench`).
+- Cross-platform CI: formatting, clippy, tests on Windows/Linux/macOS,
+  Android target check, cargo-deny (licenses/sources).
+- Documentation: ARCHITECTURE.md, ROADMAP.md, SECURITY.md, MEMORY.md,
+  CODE_STYLE.md, docs/dependencies.md, docs/benchmarks.md,
+  docs/js-integration.md, docs/pipeline.md, ADR directory.
+
+Exit criteria:
+
+- `cargo build/test/clippy/fmt` pass locally and in CI on all three
+  desktop platforms.
+- No fake functionality: scaffolds declare scope honestly.
+- Phase 0 report reviewed and approved by the project owner.
+
+## Phase 1 — Minimal text page pipeline (HTML subset → pixels)
+
+Goal: prove the whole pipeline end-to-end with a deliberately small subset.
+
+Scope:
+
+- `rustium-dom`: node tree, element/attribute storage, qualified names.
+- `rustium-html`: HTML subset parsing (well-formed documents: elements,
+  text, attributes; no scripting, no error-recovery edge cases yet) —
+  with the `html5ever` adoption decision (ADR-0004) resolved first.
+- `rustium-css`: minimal parser for a property subset
+  (color, background-color, font-size, margin/padding, display:block).
+- `rustium-style`: tag/class/id selector matching + cascade (origin,
+  specificity) for the subset.
+- `rustium-layout`: block layout for the subset.
+- `rustium-renderer`: software raster to PNG (or equivalent image), no GPU.
+- `rustium-test-browser`: load a local file, dump the rendered image.
+- Benchmarks: first real CPU measurements (parse + style + layout on a
+  synthetic document set).
+
+Exit criteria:
+
+- Rendering a fixed set of sample documents produces pixel-identical
+  outputs (golden-image tests) on Windows, Linux and macOS.
+- Parse/style/layout benchmarks recorded and stored as the first
+  baseline (no targets invented without data).
+- Zero `unsafe`, clippy clean, all new code documented.
+
+Status: **complete (2026-11-13)** — all scope items landed; golden-image
+tests (`tests/integration/tests/golden_render.rs`, 3 fixtures) pass,
+first CPU baseline recorded in `docs/baselines/phase1.md`. The
+cross-platform golden criterion is validated on Windows (the primary
+development platform); the Linux/macOS CI leg runs the same
+deterministic raster and is expected to match — this remains a recorded
+assumption until CI evidence exists, not a verified claim.
+
+Documented Phase 1 simplifications (each replaced in a later phase):
+inline→block (style), no margin collapsing, auto widths only, no
+floats/positioning, ASCII bitmap font (ADR-0007), input as UTF-8 text
+without encoding sniffing, `<style>`-only styling (no `<link>`).
+
+## Phase 2 — HTML correctness and incremental DOM
+
+- Full HTML5 tree construction including error recovery (via the adopted
+  parsing library), fragment parsing, template content handling.
+- DOM mutation API + event target model (no script execution yet).
+- Incremental re-parse benchmarks.
+
+Exit criteria: html5lib test suite (or equivalent corpus) results
+recorded; documented pass/fail rates with a plan for known gaps.
+
+Scope delivered:
+
+- `rustium-html`: full tree construction through html5ever (ADR-0004)
+  with HTML/SVG/MathML namespaces, spec-adjusted attribute names and
+  prefixes, DOCTYPE records, quirks-mode tracking, `<template>` content
+  fragments (always present, like `template.content`), foster
+  parenting, and fragment parsing (`parse_fragment`, the `innerHTML`
+  algorithm) with scripting disabled engine-wide.
+- `rustium-dom`: doctype/namespace/attribute-prefix types, mutation API
+  (`set_text_content`, `remove_child`, `replace_child`) and the event
+  target model (`events.rs`: capture/bubble dispatch over the ancestor
+  chain, listeners per node, default-action cancellation; no script
+  execution).
+- `tests/conformance` (new crate): WPT tree-construction corpus
+  vendored (58 `.dat` files, BSD-3-Clause; provenance in
+  `docs/conformance/html5lib-tree.md`), html5lib-format `.dat` parser,
+  DOM→dump serializer, regression gate against recorded baselines.
+- Benchmarks: fragment parsing (HTML/SVG/MathML contexts) and
+  mutation+re-parse groups; results in `docs/baselines/phase2.md`.
+
+Exit-criteria status: **complete (2026-11-15)** — corpus results
+recorded: 1842 pass / 117 fail / 8 skip (94.0% of the 1959 runnable);
+every failure categorized with a plan (PI tokenization 88, tag-set gaps
+14, foster-parenting text aggregation 8, template modes 6,
+`<input>`-in-`option` 1) in `docs/conformance/html5lib-tree.md`. The
+recorded limitation is the adopted library's (html5ever 0.40.1), not
+the harness: 75% of failures are the standard's new processing
+instruction tokenizer states, which html5ever has not implemented yet.
+
+Standing Phase 2 simplifications (each replaced in a later phase):
+scripting disabled (no script engine), `#script-on` corpus tests
+skipped, parse-error vocabulary not yet gated (counts recorded only),
+encoding sniffing absent (UTF-8 text input), no incremental parser
+(re-parse baseline recorded).
+
+## Phase 3 — CSS correctness: cascade and computed values
+
+Status: **completed (2026-11-16)**.
+
+- Selector matching beyond the subset: full complex selectors — all
+  four combinators (descendant, child, `+`, `~`), attribute selectors
+  (`=`, `~=`, `|=`, `^=`, `$=`, `*=`), pseudo-classes as data
+  (`:first-child`, `:last-child`, `:root`, `:empty`, `:not(…)`),
+  selector lists split on top-level commas. Specificity fully per spec
+  (ids / classes+attributes+pseudo-classes / tags; `:not()` adds its
+  most specific argument; `*` adds nothing).
+- Cascade per CSS Cascading Level 4 over the implemented origins
+  (UA + author; user origin does not exist yet): origin+importance
+  rank, specificity, source order, `!important` (important UA outranks
+  important author).
+- Inheritance/initial/computed/used distinctions documented per
+  property in `docs/css.md`; for the implemented set computed = used
+  everywhere.
+- CSS test corpus: generated (provenance documented), 74 cases —
+  selectors 48/48 pass, cascade 26/26 pass — recorded in
+  `docs/conformance/css.md`, baselined in
+  `tests/conformance/src/baseline.rs`.
+- `cssparser` evaluation recorded as deferred per ADR-0008
+  (re-open at value-grammar growth).
+
+Exit criteria: met — documented conformance numbers for the implemented
+property set (above); regression suite wired into CI (`cargo test
+--workspace` runs the `rustium-conformance` gates).
+
+## Phase 4 — Inline layout and text
+
+- Inline boxes, text measurement, line breaking, simple bidirectional
+  groundwork (character-level at minimum).
+- Text rendering into the raster path with a real font backend.
+
+Status: done (2026-11-16, ADR-0009).
+
+- New crate `rustium-text` (font data, metrics, measurement, whitespace,
+  character-level bidi groundwork, glyph rasterization) over `ab_glyph`
+  0.2 with the embedded Go Regular font (BSD-3, provenance + SHA-256 in
+  `docs/dependencies.md`).
+- `rustium-style`: `display: inline` is a real computed value; the UA
+  stylesheet carries the standard inline defaults.
+- `rustium-layout`: inline content flattens into style-attributed word
+  tokens, greedy word wrap over real metrics, baseline-aligned line
+  boxes; block child inside inline forces a block break; per-word bidi
+  visual reordering. Phase 1 `metrics.rs` removed.
+- `rustium-renderer`: anti-aliased glyph painting (coverage × alpha);
+  bitmap font removed.
+- Tests: 14 `rustium-text` unit tests, 13 layout tests (wrapping, inline
+  styles, block breaks, bidi, overflow), renderer tests, 4 golden images
+  (new `inline.html` fixture), conformance corpora unchanged (74/74).
+- Text benchmark baseline in `docs/baselines/phase4.md` (measurement,
+  rasterization, layout/paint comparison against Phase 1).
+- Documented limits: no kerning/shaping/complex scripts, no UAX #14
+  breaks, no `line-height`/`vertical-align`/floats; bidi is groundwork
+  (see `docs/text.md`).
+
+Exit criteria: met — paragraph layout golden tests pass; text benchmark
+baseline recorded.
+
+## Phase 5 — GPU rendering path
+
+- `wgpu` (or alternative per ADR-0005 review) backend: texture atlases,
+  batched display list painting, surface presentation.
+- Windowing traits in `rustium-platform` used by the test browser to show
+  a live window.
+
+Exit criteria: GPU path renders the Phase 4 outputs with golden-image
+parity; rendering benchmarks (frame time distribution) recorded.
+
+## Phase 6 — JavaScript integration
+
+- Resolve `rustium-js` engine selection per ADR-0003 (SpiderMonkey
+  bindings evaluation is the gate for this phase starting).
+- Runtime lifecycle, realms, value bridge, host object registration.
+- `rustium-webapi`: window/document/element/event core per spec subset;
+  event dispatch wired to DOM.
+
+Exit criteria: scriptable sample pages run (event handlers, DOM
+manipulation); JS round-trip benchmarks; security review of the JS
+boundary documented.
+
+## Phase 7 — Networking and storage
+
+- `rustium-network`: HTTP/1.1 and HTTP/2 over TLS via `hyper`/`rustls`
+  (subject to evaluation), fetch pipeline with cache hooks.
+- `rustium-storage`: HTTP cache and cookie jar; explicit privacy
+  guarantees from SECURITY.md enforced by tests (no third-party
+  requests, no telemetry beacons honored beyond spec-required fetches).
+
+Exit criteria: local-loopback network tests only in CI (no real external
+requests in automated tests); benchmark suite for resource loading.
+
+## Phase 8 — Security hardening
+
+- Origin model enforced across fetch/DOM/script boundaries.
+- CSP enforcement point for implemented feature set.
+- Threat model document reviewed; fuzzing harnesses for the parser and
+  network pipeline.
+
+Exit criteria: fuzzing runs with zero high-severity findings open;
+security checklist in SECURITY.md audited against implementation.
+
+## Phase 9+ — Web platform breadth
+
+- Additional layout models (flex, grid), images/media, forms, scrolling
+  and hit-testing, accessibility tree groundwork.
+- Web API breadth per usage priority; WebAssembly execution via the
+  `rustium-js` abstraction boundary.
+- Chrome Web Extensions compatibility research and design (per project
+  goals) — design ADRs before any implementation.
+- Android platform backend (windowing/surface, storage paths) once the
+  desktop engine is stable.
+
+## Standing gates (every phase)
+
+1. Compilable code; `cargo clippy -D warnings` and `cargo fmt --check`
+   clean.
+2. Automated tests for new behavior; benchmarks updated where
+   performance-relevant.
+3. Documentation and ADRs updated; no unjustified dependencies.
+4. Privacy invariants re-checked (SECURITY.md checklist).
+5. No performance claims without measurements.

@@ -1,0 +1,117 @@
+# CSS cascade corpus: inheritance, initial and computed values.
+# Generated corpus (hand-computed expectations); see README.md for the
+# format and provenance. Assertions reference elements by id.
+
+#description color inherits to all descendants
+#html
+<body id="b"><p id="p"><em id="e">x</em></p></body>
+#css
+body { color: purple; }
+#styles
+b: color=#800080ff
+p: color=#800080ff
+e: color=#800080ff
+
+#description font-size inherits through the whole subtree
+#html
+<body id="b"><p id="p"><em id="e">x</em></p></body>
+#css
+body { font-size: 24px; }
+#styles
+b: font-size=24
+p: font-size=24
+e: font-size=24
+
+#description a deeper rule overrides the inherited value without touching ancestors
+#html
+<body id="b"><p id="p"><em id="e">x</em></p></body>
+#css
+body { color: red; }
+em { color: blue; }
+#styles
+p: color=#ff0000ff
+e: color=#0000ffff
+
+#description background-color does not inherit
+#html
+<body id="b"><p id="p">x</p></body>
+#css
+body { background-color: #00ff00; }
+#styles
+b: background-color=#00ff00ff
+p: background-color=#00000000
+
+#description margin does not inherit
+#html
+<body id="b"><p id="p">x</p></body>
+#css
+body { margin: 4px; }
+#styles
+b: margin-top=4
+p: margin-top=0
+
+#description padding does not inherit
+#html
+<div id="t"><p id="p">x</p></div>
+#css
+#t { padding: 7px; }
+#styles
+t: padding-top=7
+p: padding-top=0
+
+#description display does not inherit
+#html
+<div id="t"><p id="p">x</p></div>
+#css
+#t { display: none; }
+#styles
+t: display=none
+p: display=block
+
+#description a child rule overrides the inherited font-size inside its subtree
+#html
+<div id="d"><span id="s">x</span></div>
+#css
+div { font-size: 30px; }
+span { font-size: 12px; }
+#styles
+d: font-size=30
+s: font-size=12
+
+#description without declarations the initial font-size applies everywhere
+#html
+<body id="b"><p id="p">x</p></body>
+#css
+#styles
+b: font-size=16
+p: font-size=16
+
+#description without declarations the initial color applies and inherits
+#html
+<body id="b"><p id="p">x</p></body>
+#css
+#styles
+b: color=#000000ff
+p: color=#000000ff
+
+#description an ancestor font-size change propagates to its subtree
+#html
+<div id="outer"><p id="in">x</p></div>
+#css
+#outer { font-size: 8px; }
+#styles
+outer: font-size=8
+in: font-size=8
+
+#description color and font-size inherit together from one element
+#html
+<body id="b"><p id="p"><em id="e">x</em></p></body>
+#css
+p { color: red; font-size: 20px; }
+#styles
+b: color=#000000ff
+b: font-size=16
+p: color=#ff0000ff
+p: font-size=20
+e: color=#ff0000ff
+e: font-size=20

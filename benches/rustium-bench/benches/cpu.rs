@@ -1,0 +1,234 @@
+//! CPU benchmarks: the text page pipeline.
+//!
+//! Measures each pipeline stage (HTML parse, stylesheet extraction +
+//! CSS parse, style recalc, layout, raster paint), the Phase 4 text
+//! primitives (measurement, whitespace, bidi groundwork, glyph
+//! rasterization) over the shared synthetic document corpus. Rendering
+//! is the software raster; the GPU path is benchmarked separately in
+//! `gpu.rs` (Phase 5). Baseline numbers live in `docs/baselines/phase1.md`
+//! (pipeline) and `docs/baselines/phase4.md` (text).
+//!
+// The `criterion_group!` macro generates undocumented helper functions;
+// the noise is macro-internal, not ours.
+#![allow(missing_docs)]
+
+use std::hint::black_box;
+
+use criterion::{Criterion, criterion_group, criterion_main};
+use rustium_bench::{CORPUS_BLOCKS, CORPUS_CSS, VIEWPORT, corpus};
+
+/// Locates the Nth block's `div` (a child of `body`) in a parsed
+/// synthetic document.
+fn nth_block(parsed: &rustium_html::ParsedDocument, index: usize) -> rustium_dom::NodeId {
+    use rustium_dom::NodeKind;
+    let tree = &parsed.tree;
+    let html = *tree
+        .children(tree.document())
+        .iter()
+        .find(|&&n| matches!(tree.kind(n), NodeKind::Element(_)))
+        .expect("html element");
+    let body = *tree
+        .children(html)
+        .iter()
+        .find(|&&n| tree.element(n).is_some_and(|e| e.local_name == "body"))
+        .expect("body element");
+    *tree
+        .children(body)
+        .iter()
+        .filter(|&&n| tree.element(n).is_some_and(|e| e.local_name == "div"))
+        .nth(index)
+        .expect("nth block")
+}
+
+/// Locates the paragraph inside a block.
+fn block_paragraph(
+    parsed: &rustium_html::ParsedDocument,
+    block: rustium_dom::NodeId,
+) -> rustium_dom::NodeId {
+    *parsed
+        .tree
+        .children(block)
+        .iter()
+        .find(|&&n| parsed.tree.element(n).is_some_and(|e| e.local_name == "p"))
+        .expect("paragraph")
+}
+
+/// Full pipeline: every stage, end to end.
+fn bench_full_pipeline(c: &mut Criterion) {
+    let html = corpus(CORPUS_BLOCKS);
+    c.bench_function("cpu/full_pipeline/100_blocks", |b| {
+        b.iter(|| {
+            let page = rustium_shell::render_page(black_box(&html), VIEWPORT).expect("render");
+            black_box(page.png.len());
+        });
+    });
+}
+
+/// Stage-isolated groups so regressions localize to a stage.
+fn bench_stages(c: &mut Criterion) {
+    let html = corpus(CORPUS_BLOCKS);
+    let parsed = rustium_html::parse_document(&html).expect("parse");
+    let sheets = rustium_html::stylesheets_from_document(&parsed);
+    let tree = &parsed.tree;
+
+    c.bench_function("cpu/parse_html/100_blocks", |b| {
+        b.iter(|| rustium_html::parse_document(black_box(&html)).expect("parse"));
+    });
+    c.bench_function("cpu/parse_css", |b| {
+        b.iter(|| rustium_css::parse(black_box(CORPUS_CSS)));
+    });
+    c.bench_function("cpu/style_recalc/100_blocks", |b| {
+        b.iter(|| rustium_style::recalc(black_box(tree), black_box(&sheets)));
+    });
+    c.bench_function("cpu/layout/100_blocks", |b| {
+        let styles = rustium_style::recalc(tree, &sheets);
+        b.iter(|| rustium_layout::layout(black_box(tree), black_box(&styles), VIEWPORT));
+    });
+    c.bench_function("cpu/paint/100_blocks", |b| {
+        let styles = rustium_style::recalc(tree, &sheets);
+        let list = rustium_layout::layout(tree, &styles, VIEWPORT);
+        b.iter(|| {
+            let raster = rustium_renderer::Raster::paint(black_box(&list), VIEWPORT);
+            black_box(raster.width());
+        });
+    });
+}
+
+/// Fragment parsing (`innerHTML`-style): the Phase 2 fragment API over
+/// HTML, SVG and `MathML` contexts.
+fn bench_fragments(c: &mut Criterion) {
+    let html_input = "<p>One</p><div class=\"c\"><span>two</span> tail</div><!-- c -->text";
+    let svg_input = "<g><rect x=\"1\" y=\"2\" width=\"3\" height=\"4\"/><title>t</title></g>";
+    let mathml_input = "<mrow><mi>x</mi><mo>=</mo><mn>1</mn></mrow>";
+
+    c.bench_function("cpu/parse_fragment/html_div", |b| {
+        b.iter(|| {
+            let parsed = rustium_html::parse_fragment(
+                black_box(&rustium_html::FragmentContext::html("div")),
+                black_box(html_input),
+            )
+            .expect("fragment parse");
+            black_box(parsed.root)
+        });
+    });
+    c.bench_function("cpu/parse_fragment/svg_g", |b| {
+        b.iter(|| {
+            let parsed = rustium_html::parse_fragment(
+                black_box(&rustium_html::FragmentContext {
+                    namespace: rustium_dom::Namespace::Svg,
+                    local_name: "g".into(),
+                }),
+                black_box(svg_input),
+            )
+            .expect("fragment parse");
+            black_box(parsed.root)
+        });
+    });
+    c.bench_function("cpu/parse_fragment/mathml_mrow", |b| {
+        b.iter(|| {
+            let parsed = rustium_html::parse_fragment(
+                black_box(&rustium_html::FragmentContext {
+                    namespace: rustium_dom::Namespace::MathMl,
+                    local_name: "mrow".into(),
+                }),
+                black_box(mathml_input),
+            )
+            .expect("fragment parse");
+            black_box(parsed.root)
+        });
+    });
+}
+
+/// Text stage primitives (ADR-0009): measurement, whitespace processing,
+/// bidirectional groundwork, line metrics and glyph rasterization over
+/// the embedded font.
+fn bench_text(c: &mut Criterion) {
+    let paragraph =
+        "Paragraph with enough words to wrap at a narrow viewport, exercising the greedy path.";
+    c.bench_function("cpu/text/measure_paragraph", |b| {
+        b.iter(|| rustium_text::measure(black_box(paragraph), black_box(16.0)));
+    });
+    c.bench_function("cpu/text/collapse_whitespace", |b| {
+        b.iter(|| rustium_text::collapse_whitespace(black_box(paragraph)));
+    });
+    c.bench_function("cpu/text/bidi_resolve_visual", |b| {
+        b.iter(|| rustium_text::resolve_visual(black_box(paragraph)));
+    });
+    c.bench_function("cpu/text/line_metrics", |b| {
+        b.iter(|| rustium_text::metrics(black_box(16.0)));
+    });
+    c.bench_function("cpu/text/rasterize_glyph", |b| {
+        b.iter(|| {
+            let glyph = rustium_text::font().rasterize(black_box('a'), black_box(16.0));
+            black_box(glyph.map(|g| g.coverage.len()));
+        });
+    });
+}
+
+/// DOM mutation + re-parse scenario.
+///
+/// The mutation routines use the Phase 2 `rustium-dom` mutation API.
+/// The routine includes one full document re-parse, which is the
+/// from-scratch cost a "mutate then re-render" engine pays today; these
+/// numbers are the baseline the future incremental parser (later phase)
+/// has to beat. They are explicitly *not* incremental-parsing numbers.
+///
+/// Mutations:
+/// - `set_text_content` on a leaf paragraph (no structural change);
+/// - `replace_child` of one block (structural).
+fn bench_mutation_reparse(c: &mut Criterion) {
+    let html = corpus(CORPUS_BLOCKS);
+
+    c.bench_function("cpu/mutation_set_text_content/reparse_100_blocks", |b| {
+        b.iter_batched(
+            // Setup: fresh tree (excluded from the measurement).
+            || {
+                let parsed = rustium_html::parse_document(&html).expect("parse");
+                let block = nth_block(&parsed, 10);
+                let paragraph = block_paragraph(&parsed, block);
+                (parsed, paragraph)
+            },
+            // Routine: the mutation plus one full re-parse of the same
+            // source (what a mutate-then-rebuild path costs today).
+            |(mut parsed, paragraph)| {
+                parsed
+                    .tree
+                    .set_text_content(paragraph, "Changed paragraph text");
+                black_box(rustium_html::parse_document(black_box(&html)).expect("reparse"));
+            },
+            criterion::BatchSize::SmallInput,
+        );
+    });
+
+    c.bench_function("cpu/mutation_replace_child/reparse_100_blocks", |b| {
+        b.iter_batched(
+            || {
+                let mut parsed = rustium_html::parse_document(&html).expect("parse");
+                let block = nth_block(&parsed, 10);
+                let replacement =
+                    parsed
+                        .tree
+                        .create_element_in(rustium_dom::Namespace::Html, "div", Vec::new());
+                (parsed, block, replacement)
+            },
+            |(mut parsed, block, replacement)| {
+                let Some(parent) = parsed.tree.parent(block) else {
+                    panic!("block is attached to body");
+                };
+                parsed.tree.replace_child(parent, block, replacement);
+                black_box(rustium_html::parse_document(black_box(&html)).expect("reparse"));
+            },
+            criterion::BatchSize::SmallInput,
+        );
+    });
+}
+
+criterion_group!(
+    benches,
+    bench_full_pipeline,
+    bench_stages,
+    bench_text,
+    bench_fragments,
+    bench_mutation_reparse
+);
+criterion_main!(benches);

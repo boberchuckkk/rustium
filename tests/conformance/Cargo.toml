@@ -1,0 +1,18 @@
+[package]
+name = "rustium-conformance"
+description = "Conformance harness for the Rustium engine against vendored test corpora."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+rustium-core = { workspace = true }
+rustium-css = { workspace = true }
+rustium-dom = { workspace = true }
+rustium-html = { workspace = true }
+rustium-style = { workspace = true }
+
+[lints]
+workspace = true

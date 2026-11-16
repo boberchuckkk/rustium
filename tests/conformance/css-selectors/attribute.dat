@@ -1,0 +1,142 @@
+# CSS Selectors corpus: attribute selectors.
+# Generated corpus (hand-computed expectations); see README.md for the
+# format and provenance. Only id-bearing elements are asserted.
+
+#description [attr] matches attribute presence
+#html
+<a id="a" href="x"><b id="b"></b></a>
+#selector
+[href]
+#matches
+a
+
+#description [attr=value] matches exactly (double quotes)
+#html
+<a id="a" href="x"><b id="b"></b></a>
+#selector
+[href="x"]
+#matches
+a
+
+#description [attr=value] matches exactly (single quotes)
+#html
+<a id="a" href="x"><b id="b"></b></a>
+#selector
+[href='x']
+#matches
+a
+
+#description [attr~=value] matches a whitespace-separated word
+#html
+<i id="a" data-words="alpha beta gamma"></i>
+#selector
+[data-words~="beta"]
+#matches
+a
+
+#description [attr~=value] does not match partial words
+#html
+<i id="a" data-words="alpha beta gamma"></i>
+#selector
+[data-words~="bet"]
+#matches
+
+#description [attr|=value] matches the exact value
+#html
+<p id="a" lang="en-US"></p>
+#selector
+[lang|="en"]
+#matches
+a
+
+#description [attr|=value] matches a prefix followed by a hyphen
+#html
+<p id="a" lang="en-US"></p>
+#selector
+[lang|="en-US"]
+#matches
+a
+
+#description [attr|=value] does not match an unrelated value
+#html
+<p id="a" lang="en-US"></p>
+#selector
+[lang|="enx"]
+#matches
+
+#description [attr^=value] matches a value prefix
+#html
+<a id="a" href="https://example.com/doc.pdf"></a>
+#selector
+[href^="https:"]
+#matches
+a
+
+#description [attr^=value] with an empty value never matches
+#html
+<a id="a" href="https://example.com/doc.pdf"></a>
+#selector
+[href^=""]
+#matches
+
+#description [attr$=value] matches a value suffix
+#html
+<a id="a" href="https://example.com/doc.pdf"></a>
+#selector
+[href$=".pdf"]
+#matches
+a
+
+#description [attr$=value] matching is case-sensitive
+#html
+<a id="a" href="https://example.com/doc.pdf"></a>
+#selector
+[href$=".PDF"]
+#matches
+
+#description [attr*=value] matches a substring
+#html
+<a id="a" href="https://example.com/doc.pdf"></a>
+#selector
+[href*="ample"]
+#matches
+a
+
+#description attribute names match case-insensitively (HTML)
+#html
+<a id="a" href="x"></a>
+#selector
+[HREF]
+#matches
+a
+
+#description attribute values match case-sensitively (present)
+#html
+<p id="a" data-k="ABC"></p>
+#selector
+[data-k="ABC"]
+#matches
+a
+
+#description attribute values match case-sensitively (absent)
+#html
+<p id="a" data-k="ABC"></p>
+#selector
+[data-k="abc"]
+#matches
+
+#description several attribute selectors combine in one compound
+#html
+<p id="a" data-x="1" data-y="2"></p><q id="b" data-x="1"></q>
+#selector
+[data-x="1"][data-y="2"]
+#matches
+a
+
+#description an attribute selector combines with a tag
+#html
+<a id="a" href="x"><b id="b"></b></a>
+#selector
+a[href]
+#matches
+a

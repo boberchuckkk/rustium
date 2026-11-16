@@ -1,0 +1,245 @@
+# Rustium Architecture
+         │                  │                     │                │
+         │                  │                     ▼                ▼
+         │                  │              rustium-text (font data, metrics,
+         │                  │              measurement; ADR-0009)
+
+Status: living document (owned by the project; updated as decisions change).
+
+Rustium is an independent, modular, cross-platform web browser engine written
+primarily in Rust. This document describes the architecture established in
+Phase 0: the crate decomposition, the dependency rules between components,
+the content pipeline, and the cross-cutting engineering policies.
+
+Rustium is **not** a Chromium fork and **not** a Servo fork. No source code is
+copied from either project. Third-party libraries are used only for mature,
+well-maintained functionality (parsers, protocol implementations, GPU
+abstractions), never to avoid designing the engine's own architecture.
+
+## 1. Goals and non-goals
+
+Goals:
+
+- High web standards compatibility over time.
+- Efficient, measurable memory management.
+- Strong security architecture (origins, sandbox boundaries, policy
+  enforcement points).
+- No telemetry, analytics, advertising SDKs or hidden tracking — ever.
+- Cross-platform: Windows 10/11 x64, Linux x64, macOS, Android.
+- Future compatibility with Chrome Web Extensions.
+
+Non-goals:
+
+- Byte-for-byte compatibility with Chromium internals.
+- Implementing a JavaScript interpreter from scratch.
+- Embedding a browser UI in the engine (the engine is UI-free; a browser
+  application is a separate consumer).
+
+## 2. Crate map
+
+The engine is a Cargo workspace. Each crate owns one stage of the pipeline
+and a clear API surface. Crates are versioned in lockstep with the workspace.
+
+| Crate                 | Responsibility                                                            | Status (Phase 4)      |
+|-----------------------|---------------------------------------------------------------------------|-----------------------|
+| `rustium-core`        | Versioning, engine-wide error model, cross-cutting primitives             | implemented (minimal) |
+| `rustium-html`        | HTML tokenization and tree construction                                   | implemented (Phase 2: full html5ever tree construction, namespaces, DOCTYPE, template contents, fragment parsing; conformance corpus 94% of runnable) |
+| `rustium-dom`         | Document Object Model: nodes, elements, attributes, events                | implemented (Phase 2: doctype/namespace types, mutation API, event target model) |
+| `rustium-css`         | CSS parsing and syntax: stylesheets, selectors                            | implemented (Phase 3: complex selectors — combinators, attributes, pseudo-classes, selector lists, `!important`, full specificity; `cssparser` deferred per ADR-0008) |
+| `rustium-style`       | Selector matching, cascade, computed values                               | implemented (Phase 3: complex selector matching, full cascade sort over UA+author origins with `!important`, per-property inheritance table in `docs/css.md`; Phase 4: `display: inline` as a real value) |
+| `rustium-text`        | Font data, metrics, measurement, whitespace, bidi groundwork, glyph rasterization | implemented (Phase 4: embedded Go Regular font via `ab_glyph`, ADR-0009) |
+| `rustium-layout`      | Box tree, block/inline/flex/grid layout, fragmentation                    | implemented (Phase 4: block layout + inline line boxes, greedy word wrap over real font metrics, baseline alignment) |
+| `rustium-renderer`    | Display list consumption, painting, presentation                          | implemented (Phase 4: software raster + anti-aliased real-font glyphs; GPU backend Phase 5) |
+         │                  │                     │                │
+         │                  │                     ▼                ▼
+| `rustium-network`     | HTTP(S) fetch pipeline, cache hooks                                       | scaffold              |
+| `rustium-storage`     | HTTP cache, cookies, future site storage                                  | scaffold              |
+| `rustium-security`    | Origin model, CSP hooks, sandbox boundaries                               | scaffold             |
+| `rustium-platform`    | OS abstraction: threads, timers, filesystem, windowing traits             | scaffold              |
+| `rustium-shell`       | Engine facade: assembly, page lifecycle, frame scheduling                 | implemented (Phase 1: `render_page` static path) |
+| `rustium-test-browser`| Diagnostic binary (not a browser UI)                                      | implemented (minimal) |
+| `rustium-bench`       | Benchmarks: startup, memory, CPU, rendering, resource loading             | implemented (startup + Phase 1/2 CPU) |
+| `rustium-conformance` | Conformance harness for vendored corpora                                  | implemented (Phase 2: html5lib tree corpus; Phase 3: generated CSS selectors + cascade corpora, regression gates) |
+| `rustium-integration` | Workspace-level integration tests                                         | implemented (Phase 1 golden images) |
+
+A "scaffold" crate is an honest declaration of scope: it compiles, documents
+what it will own and what it must not do, and contains no fake
+functionality. Functionality lands crate by crate in later phases.
+
+## 3. Dependency rules
+
+Crate-to-crate dependencies are explicit, acyclic and reviewed. The intended
+data-flow edges (implemented incrementally as crates gain content):
+
+```text
+                    ┌───────────────┐
+                    │ rustium-core  │  (dependency root; depends on nothing)
+                    └──────┬────────┘
+        ┌──────────────────┼───────────────────────────────┐
+        ▼                  ▼                               ▼
+  rustium-html        rustium-css                     rustium-platform
+        │                  │                               │
+        ▼                  ▼                               ▼
+  rustium-dom ──────▶ rustium-style ─────▶ rustium-layout ────▶ rustium-renderer
+        │                  │                     │                │
+        │                  │                     ▼                ▼
+        │                  │              rustium-text (font data, metrics,
+        │                  │              measurement; ADR-0009)
+        ▼                  │
+  rustium-js ───▶ rustium-webapi
+  rustium-network ───▶ rustium-storage
+  rustium-security (consulted by network, dom, webapi, js)
+                    ┌──────────────┴─────────────┐
+                    ▼                            ▼
+              rustium-shell ──────────────▶ (engine consumers:
+              assembles everything above      test browser, future UI)
+```
+
+Hard rules:
+
+1. **`rustium-core` depends on nothing.** No `rustium-*` dependency, no
+   exceptions.
+2. **No cycles.** If two crates need each other, the shared concept moves
+   down into `rustium-core` or into a new lower-level crate.
+3. **The pipeline flows one way:** `html → dom → css → style → layout →
+   renderer`. A later stage must never depend on an earlier stage's
+   internals; it consumes defined interfaces.
+   - `rustium-dom` must not know about HTML parsing details.
+   - `rustium-renderer` must not know about style computation; it paints
+     geometry and ordering it receives.
+4. **Engine/UI separation.** `rustium-shell` is the only assembly point.
+   It must not contain UI code, and no engine crate may depend on a UI
+   toolkit.
+5. **Scripting boundary.** Only `rustium-webapi` may bridge engine state to
+   `rustium-js`; engine crates themselves must not depend on the script
+   runtime.
+6. **Platform boundary.** OS-specific code lives only in
+   `rustium-platform` (and backend-specific code in `rustium-renderer`).
+   Shared engine code must compile for all targets without `cfg` forks.
+
+Dependency edges are declared in each crate's `Cargo.toml` and reviewed in
+code review; an edge not listed here requires an ADR.
+
+## 4. Content pipeline
+
+The pipeline is documented in detail in [docs/pipeline.md](docs/pipeline.md).
+Summary:
+
+```text
+bytes ──▶ HTML parser ──▶ DOM ──▶ CSS parse ──▶ selector matching ──▶ cascade
+                                                                     │
+     display list ◀── layout (box tree, geometry) ◀── computed styles
+            │
+            ▼
+      renderer (raster/GPU paint) ──▶ surface or image
+```
+
+Key properties:
+
+- Each stage produces a well-defined intermediate representation; stages
+  communicate through data, not through shared mutable state.
+- Invalidation and incremental recomputation are per-stage concerns with
+  defined dirty-propagation contracts (introduced when stages gain
+  incrementality).
+- Scripts (via `rustium-webapi`) can mutate the DOM and stylesheets, which
+  dirties downstream stages; the shell decides when a frame is produced.
+
+## 5. Concurrency model (planned)
+
+Phase 0 fixes the model at a high level; details evolve with evidence.
+
+- Each document is primarily processed on one thread (DOM, style, layout
+  are not freely shared across threads; types use single-thread ownership
+  unless explicitly designed otherwise).
+- The renderer is a boundary: display lists are immutable snapshots sent
+  to the paint/present thread.
+- Networking and storage run on async executors (`rustium-network`); they
+  hand results back to the document thread through explicit channels.
+- A JavaScript engine runtime is associated with a realm group; the
+  threading plan is finalized with the JS integration phase (see
+  [docs/js-integration.md](docs/js-integration.md)).
+
+## 6. Error handling policy
+
+- `rustium-core` defines the engine error type; crates add variants or
+  their own error types converting `Into` the engine error.
+- Unimplemented functionality fails loudly
+  (`Error::NotImplemented("...")`) — never silently, never by pretending
+  to succeed.
+- `unsafe` is forbidden workspace-wide (`unsafe_code = "forbid"`).
+  If a component genuinely needs `unsafe` (e.g. a GPU binding), an ADR
+  must carve out a scoped exception with a justification and safety
+  documentation requirements.
+- `panic!`/`unwrap` are allowed only for provably unreachable states
+  (invariants upheld by construction), with a comment explaining why.
+
+## 7. Privacy architecture
+
+Enforced in CI and code review, detailed in [SECURITY.md](SECURITY.md):
+
+- No telemetry, analytics or advertising SDKs at runtime.
+- No network requests except those serving an explicit user/document
+  request.
+- `cargo-deny` blocks unknown sources; dependency additions require a
+  written justification and a license/maintenance review.
+
+## 8. Directory layout
+
+```text
+rustium/
+├── Cargo.toml              # workspace manifest, shared deps, lint policy
+├── rustfmt.toml            # formatting policy (CI-enforced)
+├── deny.toml               # license/source policy (cargo-deny)
+├── rust-toolchain.toml     # stable channel pin (does not alter user toolchain)
+├── ARCHITECTURE.md         # this document
+├── ROADMAP.md              # phased delivery plan and exit criteria
+├── SECURITY.md             # security and privacy policy
+├── MEMORY.md               # memory & performance philosophy
+├── CODE_STYLE.md           # naming conventions and coding standards
+├── LICENSE-MIT / LICENSE-APACHE
+├── apps/
+│   └── rustium-test-browser/   # diagnostic binary
+├── benches/
+│   └── rustium-bench/          # criterion benchmark suite
+├── crates/                     # the engine crates (see §2)
+├── docs/
+│   ├── adr/                    # Architecture Decision Records
+│   ├── baselines/              # per-phase recorded benchmark baselines
+│   ├── conformance/            # conformance corpus reports (per corpus)
+│   ├── js-integration.md       # JavaScript integration strategy
+│   ├── pipeline.md             # HTML→DOM→CSS→Style→Layout→DisplayList→Renderer
+│   ├── dependencies.md         # dependency selection policy
+│   └── benchmarks.md           # benchmark structure and methodology
+├── tests/
+│   ├── conformance/             # conformance harness + vendored corpora
+│   └── integration/            # workspace-level integration tests
+└── .github/workflows/ci.yml    # cross-platform CI
+```
+
+## 9. Build, test, benchmark
+
+```sh
+cargo build --workspace            # build everything
+cargo test  --workspace            # unit + integration tests
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+cargo bench --workspace            # criterion benchmarks
+cargo run -p rustium-test-browser  # diagnostic binary
+```
+
+## 10. Decision records
+
+Architectural decisions are recorded in `docs/adr/` using ADR-0000's
+template. Current records:
+
+- ADR-0001 — Rust as the implementation language.
+- ADR-0002 — Modular Cargo workspace with strict crate boundaries.
+- ADR-0003 — JavaScript engine behind an abstraction layer (SpiderMonkey
+  primary candidate).
+- ADR-0004 — HTML parsing: own pipeline on top of a candidate parsing
+  library (`html5ever`).
+- ADR-0005 — Rendering backend strategy (candidate: `wgpu`, with a
+  software raster path for tests).
+- ADR-0006 — Dual licensing `MIT OR Apache-2.0` and dependency license
+  compatibility rules.
+

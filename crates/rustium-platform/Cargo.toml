@@ -1,0 +1,24 @@
+[package]
+name = "rustium-platform"
+description = "Platform abstraction: threads, timers, filesystem, OS integration points."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rustium-core = { workspace = true }
+# The raw window/display handle types used in the `WindowHost` trait
+# (ADR-0010). No I/O, no unsafe in this crate.
+raw-window-handle = { workspace = true }
+
+# winit is optional: the engine sees only the `WindowHost` trait, and
+# only the test browser (via this crate's `winit` feature) drives the
+# platform event loop (ADR-0010).
+winit = { workspace = true, optional = true }
+
+[features]
+winit = ["dep:winit"]
+
+[lints]
+workspace = true

@@ -1,0 +1,103 @@
+//! `rustium-test-browser` — a minimal diagnostic binary.
+//!
+//! Not a real browser: this binary exists to exercise the engine as an
+//! application would (load a local file through the engine facade and
+//! dump rendering artifacts to disk). The future real browser UI is a
+//! separate application outside the engine.
+
+use rustium_layout::Size;
+use rustium_shell::render_page;
+
+mod window;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--version") => {
+            let info = rustium_shell::engine_info();
+            println!("{} {}", env!("CARGO_PKG_NAME"), info.version);
+        }
+        Some("info") => {
+            println!("{} — Phase 1 pipeline", rustium_shell::engine_info());
+            println!();
+            println!("Pipeline: HTML -> DOM -> CSS -> style -> layout -> display list -> paint.");
+            println!("No real browser UI is planned for this crate.");
+        }
+        Some("render") => {
+            let (input, output) = match (args.get(1), args.get(2)) {
+                (Some(input), Some(output)) => (input.clone(), output.clone()),
+                _ => usage_exit(),
+            };
+            let width: f32 = args
+                .get(3)
+                .map_or("400", String::as_str)
+                .parse()
+                .unwrap_or_else(|_| exit_with("width must be a number"));
+            let height: f32 = args
+                .get(4)
+                .map_or("300", String::as_str)
+                .parse()
+                .unwrap_or_else(|_| exit_with("height must be a number"));
+            if let Err(message) = render_to_file(&input, &output, width, height) {
+                exit_with(&message);
+            }
+        }
+        Some("window") => {
+            let (input, width, height) = match (args.get(1), args.get(2), args.get(3)) {
+                (Some(input), width, height) => {
+                    let width: f32 = width.map_or("800", String::as_str)
+                        .parse()
+                        .unwrap_or_else(|_| exit_with("width must be a number"));
+                    let height: f32 = height.map_or("600", String::as_str)
+                        .parse()
+                        .unwrap_or_else(|_| exit_with("height must be a number"));
+                    (input.clone(), width, height)
+                }
+                _ => usage_exit(),
+            };
+            if let Err(message) = window::run(&input, width, height) {
+                exit_with(&message);
+            }
+        }
+        _ => usage_exit(),
+    }
+}
+
+/// Loads an HTML file and writes the rendered PNG.
+///
+/// # Errors
+/// Returns the failure message for display.
+fn render_to_file(input: &str, output: &str, width: f32, height: f32) -> Result<(), String> {
+    let html = std::fs::read_to_string(input).map_err(|err| format!("reading {input}: {err}"))?;
+    let page =
+        render_page(&html, Size { width, height }).map_err(|err| format!("rendering: {err}"))?;
+    std::fs::write(output, &page.png).map_err(|err| format!("writing {output}: {err}"))?;
+    println!(
+        "{} -> {} ({}x{})",
+        input, output, page.canvas.width, page.canvas.height
+    );
+    if !page.parse_errors.is_empty() {
+        println!(
+            "{} parse errors reported (recovered per spec):",
+            page.parse_errors.len()
+        );
+        for error in &page.parse_errors {
+            println!("  - {error}");
+        }
+    }
+    Ok(())
+}
+
+fn usage_exit() -> ! {
+    println!("usage:");
+    println!("  rustium-test-browser info");
+    println!("  rustium-test-browser --version");
+    println!("  rustium-test-browser render <input.html> <output.png> [width] [height]");
+    println!("  rustium-test-browser window <input.html> [width] [height]");
+    std::process::exit(2);
+}
+
+fn exit_with(message: &str) -> ! {
+    eprintln!("error: {message}");
+    std::process::exit(1);
+}

@@ -1,0 +1,16 @@
+[package]
+name = "rustium-html"
+description = "HTML tokenization and tree construction into DOM trees."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rustium-core = { workspace = true }
+rustium-css = { workspace = true }
+rustium-dom = { workspace = true }
+html5ever = { workspace = true }
+
+[lints]
+workspace = true

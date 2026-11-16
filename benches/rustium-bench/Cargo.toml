@@ -1,0 +1,40 @@
+[package]
+name = "rustium-bench"
+description = "Benchmark suite for the Rustium engine: startup, memory, CPU, rendering, resource loading."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+rustium-core = { workspace = true }
+# The shared corpus references `Size`; regular deps are visible to the
+# lib target and (by inheritance) to benches.
+rustium-layout = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+rustium-css = { workspace = true }
+rustium-dom = { workspace = true }
+rustium-html = { workspace = true }
+rustium-layout = { workspace = true }
+rustium-renderer = { workspace = true }
+rustium-shell = { workspace = true }
+rustium-style = { workspace = true }
+rustium-text = { workspace = true }
+
+[[bench]]
+name = "startup"
+harness = false
+
+[[bench]]
+name = "cpu"
+harness = false
+
+[[bench]]
+name = "gpu"
+harness = false
+
+[lints]
+workspace = true

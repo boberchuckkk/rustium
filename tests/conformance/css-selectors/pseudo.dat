@@ -1,0 +1,108 @@
+# CSS Selectors corpus: pseudo-classes.
+# Generated corpus (hand-computed expectations); see README.md for the
+# format and provenance. Only id-bearing elements are asserted.
+
+#description :root matches the document root element
+#html
+<html id="root"><body id="b"><p id="p"></p></body></html>
+#selector
+:root
+#matches
+root
+
+#description :root combines with a tag
+#html
+<html id="root"><body id="b"><p id="p"></p></body></html>
+#selector
+html:root
+#matches
+root
+
+#description :first-child matches the first element child
+#html
+<div id="w"><p id="a"></p><p id="b"></p></div>
+#selector
+p:first-child
+#matches
+a
+
+#description :last-child matches the last element child
+#html
+<div id="w"><p id="a"></p><p id="b"></p></div>
+#selector
+p:last-child
+#matches
+b
+
+#description an only child is both first and last child
+#html
+<div id="w"><p id="only"></p></div>
+#selector
+p:first-child:last-child
+#matches
+only
+
+#description :first-child and :last-child union over list children
+#html
+<ul id="l"><li id="a"></li><li id="b"></li></ul>
+#selector
+li:first-child
+#selector
+li:last-child
+#matches
+a b
+
+#description :empty matches an element with no children
+#html
+<div id="w"><i id="empty"></i><i id="full">text</i></div>
+#selector
+:empty
+#matches
+empty
+
+#description :empty does not match an element with an element child
+#html
+<div id="w"><i id="a"><b id="b"></b></i></div>
+#selector
+i:empty
+#matches
+
+#description comments do not make an element non-empty
+#html
+<div id="w"><i id="a"><!-- c --></i></div>
+#selector
+i:empty
+#matches
+a
+
+#description :not(tag) matches elements of other tags
+#html
+<p id="a"><span id="b"></span></p>
+#selector
+:not(span)
+#matches
+a
+
+#description :not(list) matches elements outside the argument tags
+#html
+<p id="a"><span id="b"><em id="c"></em></span></p>
+#selector
+:not(p, span)
+#matches
+c
+
+#description :not(compound) negates a full compound
+#html
+<p id="a" class="x"></p><p id="b"></p>
+#selector
+p:not(.x)
+#matches
+b
+
+#description :not works inside complex selectors
+#html
+<div id="w"><p id="a"></p><em id="e"></em></div>
+#selector
+div :not(p)
+#matches
+e

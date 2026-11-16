@@ -1,0 +1,71 @@
+# CSS properties: cascade and value resolution in Rustium
+
+Status: Phase 4. This document is the per-property record of how
+Rustium resolves values — what is inherited, what the initial value is,
+and how computed and used values relate. It corresponds to the
+implemented property set (Phase 1 subset, extended in Phases 3–4); every
+extension updates this table.
+
+## Value pipeline
+
+For each element, `rustium-style::recalc` runs:
+
+1. **Cascade** — all declarations from the user-agent and author
+   origins that match the element, sorted per CSS Cascading Level 4:
+   origin + importance rank (important UA > important author > normal
+   author > normal UA), then specificity, then source order. One
+   winner per property.
+2. **Computed value** — the winner if any, otherwise the inherited
+   value from the nearest element ancestor (for inherited properties),
+   otherwise the initial value.
+3. **Used value** — for the implemented properties, the used value
+   equals the computed value (documented per property below; they
+   diverge first when lengths gain relative units such as `em`/`%`).
+
+The root element inherits from the initial style, not from nothing:
+`ComputedStyle::initial()` is the "no parent" state.
+
+## Property table
+
+| Property | Inherits | Initial | Computed/used | Notes |
+|----------|----------|---------|---------------|-------|
+| `color` | yes | opaque black (`#000`) | computed = used | Shorthand/functional color syntax is a later color phase; hex (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`) and the fixed named-color table only. |
+| `background-color` | no | transparent | computed = used | Painting surfaces and gradients are later phases. |
+| `font-size` | yes | 16 px | computed = used | Absolute `px` and bare `0` only; relative units (`em`, `%`, keywords) arrive with text/layout phases — they are the first computed/used divergence candidates. |
+| `margin` | no | 0 all sides | computed = used | Shorthand resolves at parse time to per-side values (1–4-value syntax; percentages auto-relative units later). |
+| `padding` | no | 0 all sides | computed = used | Same shorthand handling as `margin`. |
+| `display` | no | block | computed = used | `block`, `inline`, `inline-block` (maps to inline — a documented simplification) and `none` are implemented; other values are rejected at parse time. Inline boxes participate in inline layout (Phase 4): inline backgrounds/paddings/margins are ignored and a block child inside inline forces a block break (see `docs/text.md`). |
+
+## Cascade semantics actually implemented
+
+- **Origins:** user-agent (from the built-in stylesheet) and author.
+  The user origin does not exist yet.
+- **Sort:** (origin+importance rank, specificity, source order),
+  highest wins; ties in all three go to the later declaration.
+- **Specificity:** per Selectors Level 3/4 — id selectors count at the
+  id level; class, attribute and pseudo-class selectors (including
+  `:not()`'s most specific argument) at the class level; tag names at
+  the tag level; `*` adds nothing; sums over the complex selector.
+- **`!important`:** parsed per CSS (`!important`, case-insensitive,
+  optional whitespace); important UA declarations outrank important
+  author declarations.
+- **Invalid declarations/rules** are skipped and counted
+  (`Stylesheet::ignored_rules`, `Stylesheet::ignored_declarations`),
+  never fatal.
+
+## Selector matching implemented
+
+- Compounds: tag, `.class`, `#id`, `*`, `[attr]` with all seven
+  matchers (`=`, `~=`, `|=`, `^=`, `$=`, `*=`), pseudo-classes as data.
+- Combinators: descendant, `>` (child), `+` (next sibling), `~`
+  (subsequent sibling); whitespace-flexible parsing.
+- Pseudo-classes: `:first-child`, `:last-child`, `:root`, `:empty`,
+  `:not(<compound list>)`.
+- Selector lists split on top-level commas only (`:not(a, b)` stays
+  one selector).
+
+## Conformance data
+
+Recorded results for the CSS corpora (generated, hand-computed
+expectations): `docs/conformance/css.md`. Regression gates:
+`cargo test -p rustium-conformance`.

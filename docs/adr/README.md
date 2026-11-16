@@ -1,0 +1,32 @@
+# Architecture Decision Records
+
+This directory records significant architectural decisions for Rustium.
+
+## Process
+
+- One decision per file, numbered sequentially (`000N-short-title.md`).
+- ADRs are immutable once accepted: a changed decision is superseded by a
+  new ADR, which links back to the old one.
+- Decisions that define a pipeline stage or a cross-cutting policy
+  **require** an ADR; supporting-library additions may be documented in
+  `docs/dependencies.md` instead.
+
+## Statuses
+
+- `Proposed` — under discussion.
+- `Accepted` — decided; guidance applies.
+- `Superseded by ADR-00NN` — historical.
+
+## Index
+
+| ADR     | Title                                                        | Status  |
+|---------|--------------------------------------------------------------|---------|
+| ADR-0001| Rust as the implementation language                          | Accepted |
+| ADR-0002| Modular Cargo workspace with strict crate boundaries         | Accepted |
+| ADR-0003| JavaScript engine behind an abstraction layer                | Accepted (candidate: SpiderMonkey; adoption gated by spike) |
+| ADR-0004| HTML parsing via a spec-compliant parsing library            | Accepted (adopted: html5ever 0.40) |
+| ADR-0005| Display-list driven rendering; GPU backend candidate         | Accepted |
+| ADR-0006| Dual licensing `MIT OR Apache-2.0` and dependency policy     | Accepted |
+| ADR-0007| Phase 1 text rendering with an embedded monospace bitmap font | Accepted (Phase 1 temporary; replaced in Phase 4) |
+| ADR-0008| Keep the in-crate CSS parser for Phase 3; defer `cssparser`  | Accepted (re-evaluation at value-grammar growth) |
+| ADR-0009| Phase 4 text pipeline: `rustium-text`, `ab_glyph`, embedded Go Regular | Accepted (supersedes ADR-0007's temporary) |

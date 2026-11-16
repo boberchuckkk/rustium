@@ -1,0 +1,25 @@
+[package]
+name = "rustium-test-browser"
+description = "Minimal diagnostic binary for exercising the Rustium engine during development."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "rustium-test-browser"
+path = "src/main.rs"
+
+[dependencies]
+rustium-core = { workspace = true }
+rustium-layout = { workspace = true }
+rustium-renderer = { workspace = true }
+rustium-shell = { workspace = true }
+# The live-window command (ADR-0010): the platform host behind the
+# `WindowHost` trait (winit feature) plus the winit event loop.
+rustium-platform = { workspace = true, features = ["winit"] }
+winit = { workspace = true }
+
+[lints]
+workspace = true

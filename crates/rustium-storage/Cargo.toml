@@ -1,0 +1,13 @@
+[package]
+name = "rustium-storage"
+description = "Persistent storage: HTTP cache, site data, storage backends."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rustium-core = { workspace = true }
+
+[lints]
+workspace = true

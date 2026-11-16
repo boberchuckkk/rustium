@@ -1,0 +1,752 @@
+//! `rustium-layout` — the layout engine.
+//!
+//! This crate turns a styled DOM into geometry: it flattens inline
+//! content into style-attributed word tokens, wraps those tokens into
+//! line boxes, and produces the display list the renderer paints.
+//!
+//! **Owns**
+//! - The line-box model, the Phase 4 inline layout algorithm (greedy
+//!   word wrap over real font metrics from `rustium-text`), and the
+//!   [`DisplayList`] artifact.
+//!
+//! **Non-goals**
+//! - Computing styles (that is `rustium-style`).
+//! - Font data or measurement (that is `rustium-text`, ADR-0009).
+//! - Painting or GPU work (that is `rustium-renderer`); the display list
+//!   is the only artifact crossing that boundary (ADR-0005).
+//!
+//! Phase 4 status: block containers establish the formatting context;
+//! their inline content (text and `display: inline` subtrees) is
+//! flattened into word tokens and wrapped into line boxes. Each
+//! simplification is documented:
+//!
+//! - Margins do not collapse.
+//! - Widths are always `auto` (content fills the parent's content box).
+//! - Baseline alignment only; no `vertical-align`, no floats, no
+//!   positioning, no overflow control, no fragmentation.
+//! - No `line-height` property yet: lines use the CSS `normal` height
+//!   (`ascent + descent + line_gap` of the embedded font).
+//! - Line breaking is greedy, at ASCII whitespace only (no UAX #14, no
+//!   hyphenation, no CJK breaks); oversized words overflow without
+//!   mid-word breaking.
+//! - Inline backgrounds/paddings/margins are ignored; a block child
+//!   inside inline content forces a block break (the simplest form of
+//!   CSS anonymous blocks).
+//! - Bidirectional text is character-level groundwork (ADR-0009):
+//!   right-to-left runs are reversed per word; paragraph direction is
+//!   always left-to-right.
+
+// Pixel math in this crate works in CSS-pixel f32 values, converting
+// from element/line/word counts. These counts are bounded by document
+// content (well within f32's exact-integer range at the sizes engines
+// process), so casting is the honest primitive here; the golden-image
+// tests pin the results.
+#![allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+
+pub use rustium_css::Color;
+use rustium_dom::{NodeId, NodeKind, Tree};
+use rustium_style::{ComputedStyle, Display, StyleTree};
+use rustium_text::{LineMetrics, advance, measure, metrics, resolve_visual};
+
+/// Version of the `rustium-layout` crate (equal to the workspace version).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Viewport (or canvas) dimensions in CSS pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Size {
+    /// Width in CSS pixels.
+    pub width: f32,
+    /// Height in CSS pixels.
+    pub height: f32,
+}
+
+/// A rectangle in CSS pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    /// Left edge.
+    pub x: f32,
+    /// Top edge.
+    pub y: f32,
+    /// Width.
+    pub w: f32,
+    /// Height.
+    pub h: f32,
+}
+
+/// One paint operation in document order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DisplayItem {
+    /// A filled rectangle (element padding box).
+    Rect {
+        /// Where and how large.
+        rect: Rect,
+        /// Fill color (alpha supported by the renderer).
+        color: Color,
+    },
+    /// A word run painted with a real font.
+    Text {
+        /// Left edge of the run.
+        x: f32,
+        /// Baseline position: glyphs draw relative to this (the
+        /// renderer rasterizes from [`rustium_text`] with the origin at
+        /// the pen position horizontally and the baseline vertically).
+        y: f32,
+        /// The text in visual order (bidirectional groundwork applied).
+        text: String,
+        /// Text color.
+        color: Color,
+        /// Font size in CSS pixels.
+        font_size: f32,
+    },
+}
+
+/// The immutable paint snapshot produced by layout (ADR-0005).
+#[derive(Debug, Clone, Default)]
+pub struct DisplayList {
+    /// Total document size: the canvas must be at least this large.
+    pub size: Size,
+    /// Paint operations in document order.
+    pub items: Vec<DisplayItem>,
+}
+
+/// Lays out a document into a [`DisplayList`].
+///
+/// The document is laid out at `viewport.width`; the resulting canvas
+/// height is the larger of `viewport.height` and the document height, so
+/// content is never silently lost.
+#[must_use]
+pub fn layout(tree: &Tree, styles: &StyleTree, viewport: Size) -> DisplayList {
+    let mut builder = ListBuilder {
+        tree,
+        styles,
+        items: Vec::new(),
+        bottom: viewport.height,
+    };
+    let width = viewport.width.max(0.0);
+    // Lay out the document's element children as stacked blocks; missing
+    // html/body (e.g. fragments) still renders the available elements.
+    let mut y = 0.0;
+    for &child in tree.children(tree.document()) {
+        if !tree.is_element(child) {
+            continue;
+        }
+        if builder.style(child).display == Display::None {
+            continue;
+        }
+        y = builder.layout_block(child, 0.0, y, width);
+    }
+    DisplayList {
+        size: Size {
+            width,
+            height: builder.bottom.max(viewport.height),
+        },
+        items: builder.items,
+    }
+}
+
+/// One style-attributed word of inline content.
+struct WordToken {
+    /// The word in visual order (bidi groundwork applied).
+    text: String,
+    /// Text color (inherited or styled).
+    color: Color,
+    /// Font size in CSS pixels.
+    font_size: f32,
+    /// A collapsible whitespace run immediately precedes this word.
+    preceded_by_space: bool,
+    /// Advance width at `font_size`.
+    width: f32,
+    /// Line metrics at `font_size`.
+    line: LineMetrics,
+}
+
+/// A piece of a block container's content in document order: either a
+/// word of inline content or a block child to lay out in place.
+enum InlinePiece {
+    Word(WordToken),
+    /// A block-level element child found inside inline content: forces a
+    /// block break (documented anonymous-block simplification).
+    Block(NodeId),
+}
+
+/// One wrapped line: word slots with x offsets, the line's maximum
+/// ascent and its `normal` line height.
+struct WrappedLine {
+    words: Vec<LineSlot>,
+    ascent: f32,
+    height: f32,
+}
+
+/// One word's placement in a line: its token index, its glyph origin x
+/// offset (relative to the paragraph), and the inter-word space width
+/// measured before it (0 at line starts).
+struct LineSlot {
+    word_index: usize,
+    x_offset: f32,
+    space: f32,
+}
+
+/// One merged paint run within a line: consecutive same-style words
+/// joined into a single [`DisplayItem::Text`].
+struct TextRun {
+    x_offset: f32,
+    text: String,
+    color: Color,
+    font_size: f32,
+}
+
+/// Internal builder carrying tree/style references and accumulated state.
+struct ListBuilder<'a> {
+    tree: &'a Tree,
+    styles: &'a StyleTree,
+    items: Vec<DisplayItem>,
+    /// Bottom-most painted content so far (canvas height candidate).
+    bottom: f32,
+}
+
+impl ListBuilder<'_> {
+    fn style(&self, node: NodeId) -> &ComputedStyle {
+        self.styles.get(node)
+    }
+
+    /// Lays out one block box and returns the new y cursor (just below
+    /// the box's bottom margin).
+    fn layout_block(
+        &mut self,
+        node: NodeId,
+        parent_x: f32,
+        parent_y: f32,
+        avail_width: f32,
+    ) -> f32 {
+        let style = self.style(node).clone();
+        let margin = style.margin;
+        let padding = style.padding;
+
+        let x = parent_x + margin.left;
+        let y = parent_y + margin.top;
+        let content_x = x + padding.left;
+        let content_y = y + padding.top;
+        let content_width =
+            (avail_width - margin.left - margin.right - padding.left - padding.right).max(0.0);
+
+        // Paint the element's padding-box background BEFORE its content
+        // (background must never cover text). The height is not known
+        // until the children are laid out, so the rect is emitted with a
+        // placeholder and patched after measuring.
+        let background = style.background_color;
+        let background_index = if background.a > 0 {
+            self.items.push(DisplayItem::Rect {
+                rect: Rect {
+                    x,
+                    y,
+                    w: 0.0,
+                    h: 0.0,
+                },
+                color: background,
+            });
+            Some(self.items.len() - 1)
+        } else {
+            None
+        };
+
+        // Flatten the children into inline pieces in document order,
+        // flushing the accumulated inline run whenever a block child
+        // appears (the block child is laid out in place between the two
+        // anonymous paragraphs).
+        let pieces = self.collect_inline(node, &style);
+        let mut y_cursor = content_y;
+        let mut run: Vec<WordToken> = Vec::new();
+        for piece in pieces {
+            match piece {
+                InlinePiece::Word(word) => run.push(word),
+                InlinePiece::Block(child) => {
+                    y_cursor =
+                        self.emit_paragraph(&run, content_x, y_cursor, content_width, &style);
+                    run.clear();
+                    y_cursor = self.layout_block(child, x, y_cursor, content_width);
+                }
+            }
+        }
+        y_cursor = self.emit_paragraph(&run, content_x, y_cursor, content_width, &style);
+
+        // Content box height.
+        let content_height = (y_cursor - content_y).max(0.0);
+        let outer_bottom = y + padding.top + content_height + padding.bottom + margin.bottom;
+        self.bottom = self.bottom.max(outer_bottom);
+
+        // Patch the background rect with the measured padding-box size.
+        if let Some(index) = background_index {
+            if let DisplayItem::Rect { rect, .. } = &mut self.items[index] {
+                rect.w = (content_width + padding.left + padding.right).max(0.0);
+                rect.h = (padding.top + content_height + padding.bottom).max(0.0);
+            }
+        }
+
+        outer_bottom
+    }
+
+    /// Flattens `node`'s children into inline pieces in document order:
+    /// text becomes word tokens with `style`'s attributes, `display:
+    /// inline` children recurse with their own style, and block-level
+    /// children become [`InlinePiece::Block`] breaks. `display: none`
+    /// subtrees contribute nothing.
+    fn collect_inline(&self, node: NodeId, style: &ComputedStyle) -> Vec<InlinePiece> {
+        let mut pieces = Vec::new();
+        let mut pending_space = false;
+        self.collect_inline_children(node, style, &mut pieces, &mut pending_space);
+        pieces
+    }
+
+    /// Recursive worker of [`ListBuilder::collect_inline`]; carries the
+    /// collapsible-whitespace state across text nodes and inline
+    /// boundaries (a whitespace run anywhere makes the next word
+    /// space-prefixed; CSS collapses the run to a single space, which
+    /// the line wrapper then drops at line starts and ends).
+    fn collect_inline_children(
+        &self,
+        node: NodeId,
+        style: &ComputedStyle,
+        pieces: &mut Vec<InlinePiece>,
+        pending_space: &mut bool,
+    ) {
+        for &child in self.tree.children(node) {
+            match self.tree.kind(child) {
+                NodeKind::Text(text) => {
+                    Self::feed_text(text, style, pieces, pending_space);
+                }
+                NodeKind::Element(_) => {
+                    let child_style = self.style(child);
+                    match child_style.display {
+                        Display::None => {}
+                        Display::Inline => {
+                            self.collect_inline_children(child, child_style, pieces, pending_space);
+                        }
+                        Display::Block => pieces.push(InlinePiece::Block(child)),
+                    }
+                }
+                _ => {} // comments, doctypes, PIs contribute nothing
+            }
+        }
+    }
+
+    /// Splits one text node into words, applying CSS whitespace
+    /// processing across the node boundary (`pending_space` survives
+    /// into following siblings) and bidirectional groundwork per word.
+    fn feed_text(
+        text: &str,
+        style: &ComputedStyle,
+        pieces: &mut Vec<InlinePiece>,
+        pending_space: &mut bool,
+    ) {
+        let mut word = String::new();
+        for c in text.chars() {
+            if c.is_ascii_whitespace() {
+                Self::flush_word(&mut word, style, pieces, pending_space);
+                *pending_space = true;
+            } else {
+                word.push(c);
+            }
+        }
+        Self::flush_word(&mut word, style, pieces, pending_space);
+    }
+
+    /// Emits `word` (if non-empty) as a token, consuming and recording
+    /// the pending collapsible space.
+    fn flush_word(
+        word: &mut String,
+        style: &ComputedStyle,
+        pieces: &mut Vec<InlinePiece>,
+        pending_space: &mut bool,
+    ) {
+        if word.is_empty() {
+            return;
+        }
+        let text = std::mem::take(word);
+        let preceded_by_space = *pending_space;
+        *pending_space = false;
+        // Bidirectional groundwork: reverse right-to-left runs within
+        // the word; measurement and painting both use the visual form.
+        let text = resolve_visual(&text);
+        let font_size = style.font_size;
+        let width = measure(&text, font_size);
+        let line = metrics(font_size);
+        pieces.push(InlinePiece::Word(WordToken {
+            text,
+            color: style.color,
+            font_size,
+            preceded_by_space,
+            width,
+            line,
+        }));
+    }
+
+    /// Wraps the inline run into line boxes and emits the text items,
+    /// returning the y cursor below the last line.
+    ///
+    /// The paragraph carries no style of its own: the strut (the line
+    /// metrics of the containing block's font) seeds each line, and
+    /// every word contributes its own metrics; the line box takes the
+    /// maximum ascent/descent and the tallest `normal` line height. The
+    /// baseline sits at the line top + the maximum ascent.
+    fn emit_paragraph(
+        &mut self,
+        run: &[WordToken],
+        x: f32,
+        y_top: f32,
+        width: f32,
+        strut_style: &ComputedStyle,
+    ) -> f32 {
+        if run.is_empty() {
+            return y_top;
+        }
+        let strut = metrics(strut_style.font_size);
+        let strut_height = strut.line_height();
+
+        // Greedy wrap into lines. The inter-word space is measured with
+        // the following word's font (the space is part of the break
+        // between the two words) and dropped at line starts (CSS:
+        // collapsible whitespace at the start of a line is removed).
+        let mut lines: Vec<WrappedLine> = Vec::new();
+        let mut line: Vec<LineSlot> = Vec::new();
+        let mut line_width = 0.0;
+        let mut line_ascent = strut.ascent;
+        let mut line_height = strut_height;
+        for (index, word) in run.iter().enumerate() {
+            let space = if line.is_empty() || !word.preceded_by_space {
+                0.0
+            } else {
+                advance(' ', word.font_size)
+            };
+            let needed = line_width + space + word.width;
+            if !line.is_empty() && needed > width {
+                // Break before this word; the pending space disappears.
+                lines.push(WrappedLine {
+                    words: std::mem::take(&mut line),
+                    ascent: line_ascent,
+                    height: line_height,
+                });
+                line_width = 0.0;
+                line_ascent = strut.ascent;
+                line_height = strut_height;
+            }
+            let x_offset = line_width + space;
+            line_width = x_offset + word.width;
+            line_ascent = line_ascent.max(word.line.ascent);
+            line_height = line_height.max(word.line.line_height());
+            line.push(LineSlot {
+                word_index: index,
+                x_offset,
+                space,
+            });
+        }
+        if !line.is_empty() {
+            lines.push(WrappedLine {
+                words: line,
+                ascent: line_ascent,
+                height: line_height,
+            });
+        }
+
+        // Emit the text items: consecutive same-style words merge into
+        // one run; a style change splits the run, and an inter-word
+        // space at the split is carried by the FOLLOWING run (it was
+        // measured with the following word's font) starting
+        // `space` pixels earlier, so painted width matches the layout.
+        let mut top = y_top;
+        for line in lines {
+            let baseline = top + line.ascent;
+            let mut runs: Vec<TextRun> = Vec::new();
+            for (position, slot) in line.words.into_iter().enumerate() {
+                let word = &run[slot.word_index];
+                let space_prefix = if position > 0 && slot.space > 0.0 {
+                    " ".to_string()
+                } else {
+                    String::new()
+                };
+                // Exact font-size comparison is intentional: both sides
+                // are copies of the same computed value (identical bit
+                // patterns), never independently computed numbers.
+                #[allow(clippy::float_cmp)]
+                match runs.last_mut() {
+                    Some(last) if last.color == word.color && last.font_size == word.font_size => {
+                        if !space_prefix.is_empty() {
+                            last.text.push(' ');
+                        }
+                        last.text.push_str(&word.text);
+                    }
+                    _ => {
+                        runs.push(TextRun {
+                            x_offset: slot.x_offset - slot.space,
+                            text: format!("{space_prefix}{}", word.text),
+                            color: word.color,
+                            font_size: word.font_size,
+                        });
+                    }
+                }
+            }
+            for text_run in runs {
+                self.items.push(DisplayItem::Text {
+                    x: x + text_run.x_offset,
+                    y: baseline,
+                    text: text_run.text,
+                    color: text_run.color,
+                    font_size: text_run.font_size,
+                });
+            }
+            top += line.height;
+        }
+        self.bottom = self.bottom.max(top);
+        top
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustium_html::parse_document;
+    use rustium_html::stylesheets_from_document;
+    use rustium_style::recalc;
+
+    fn render(html: &str, viewport: (f32, f32)) -> DisplayList {
+        let parsed = parse_document(html).expect("parse");
+        let sheets = stylesheets_from_document(&parsed);
+        let styles = recalc(&parsed.tree, &sheets);
+        layout(
+            &parsed.tree,
+            &styles,
+            Size {
+                width: viewport.0,
+                height: viewport.1,
+            },
+        )
+    }
+
+    fn texts(dl: &DisplayList) -> Vec<String> {
+        dl.items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Text { text, .. } => Some(text.clone()),
+                DisplayItem::Rect { .. } => None,
+            })
+            .collect()
+    }
+
+    fn rects(dl: &DisplayList) -> Vec<(Rect, Color)> {
+        dl.items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Rect { rect, color } => Some((*rect, *color)),
+                DisplayItem::Text { .. } => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wraps_words_within_the_width() {
+        // A narrow viewport forces one word per line.
+        let dl = render("<body><p>one two three</p></body>", (30.0, 200.0));
+        assert_eq!(texts(&dl), vec!["one", "two", "three"]);
+    }
+
+    #[test]
+    fn one_line_when_it_fits() {
+        let dl = render("<body><p>aaa bb cc</p></body>", (400.0, 200.0));
+        assert_eq!(texts(&dl), vec!["aaa bb cc"]);
+    }
+
+    #[test]
+    fn collapses_whitespace_across_text_nodes() {
+        let dl = render("<body><p>  Hello\n   world  </p></body>", (200.0, 200.0));
+        assert_eq!(texts(&dl), vec!["Hello world"]);
+    }
+
+    #[test]
+    fn inline_children_keep_their_own_style() {
+        let dl = render(
+            "<html><head><style>em { color: #ff0000; font-size: 24px; }</style></head><body><p>a <em>big</em> b</p></body></html>",
+            (400.0, 200.0),
+        );
+        let items: Vec<_> = dl
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Text {
+                    text,
+                    color,
+                    font_size,
+                    ..
+                } => Some((text.clone(), *color, *font_size)),
+                DisplayItem::Rect { .. } => None,
+            })
+            .collect();
+        let red = Color {
+            r: 0xff,
+            g: 0x00,
+            b: 0x00,
+            a: 255,
+        };
+        // Three style runs on one line; only "big" is red and 24px.
+        // Inter-word spaces attach to the following run (documented:
+        // spaces are measured with the following word's font), so the
+        // style-change boundaries carry a leading space.
+        assert_eq!(
+            items,
+            vec![
+                ("a".into(), Color::BLACK, 16.0),
+                (" big".into(), red, 24.0),
+                (" b".into(), Color::BLACK, 16.0),
+            ]
+        );
+        // The words share one baseline.
+        let ys: Vec<_> = dl
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Text { y, .. } => Some(*y),
+                DisplayItem::Rect { .. } => None,
+            })
+            .collect();
+        assert!(ys.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.001));
+    }
+
+    #[test]
+    fn inline_is_not_a_block() {
+        // UA default: em/strong/span are inline. They must NOT start
+        // their own lines or stack vertically.
+        let dl = render(
+            "<body><p>a<em>b</em><strong>c</strong>d</p></body>",
+            (400.0, 200.0),
+        );
+        assert_eq!(texts(&dl), vec!["abcd"]);
+        // Exactly one style run (all inline children inherit p's style):
+        // one item, one baseline.
+        let ys: Vec<_> = dl
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Text { y, .. } => Some(*y),
+                DisplayItem::Rect { .. } => None,
+            })
+            .collect();
+        assert_eq!(ys.len(), 1);
+    }
+
+    #[test]
+    fn block_child_inside_inline_forces_a_block_break() {
+        let dl = render(
+            "<body><span>before<div>middle</div>after</span></body>",
+            (400.0, 200.0),
+        );
+        assert_eq!(texts(&dl), vec!["before", "middle", "after"]);
+        // "before" and "after" are separate paragraphs on separate lines.
+        let ys: Vec<_> = dl
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Text { y, .. } => Some(*y),
+                DisplayItem::Rect { .. } => None,
+            })
+            .collect();
+        assert!(ys[0] < ys[2]);
+    }
+
+    #[test]
+    fn backgrounds_and_margins_produce_rects() {
+        let dl = render(
+            "<html><head><style>div { background-color: #336699; padding: 4px; }</style></head><body><div>x</div></body></html>",
+            (200.0, 200.0),
+        );
+        let rects = rects(&dl);
+        assert_eq!(rects.len(), 1);
+        assert_eq!(
+            rects[0].1,
+            Color {
+                r: 0x33,
+                g: 0x66,
+                b: 0x99,
+                a: 255
+            }
+        );
+        // Body margin 8px + padding 4px.
+        assert!((rects[0].0.x - 8.0).abs() < 0.001);
+        assert!((rects[0].0.w - 200.0 + 16.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn display_none_skips_subtree() {
+        let dl = render(
+            "<html><head><style>.gone { display: none; }</style></head><body><div class=\"gone\">hidden</div><div>shown</div></body></html>",
+            (200.0, 200.0),
+        );
+        assert_eq!(texts(&dl), vec!["shown"]);
+    }
+
+    #[test]
+    fn document_height_extends_the_canvas() {
+        // A paragraph that wraps into several lines in a narrow
+        // viewport pushes the document below the viewport height.
+        let dl = render(
+            "<html><body><p>a b c d e f g h i j k l m n o p q r s t u v w x y z</p></body></html>",
+            (80.0, 50.0),
+        );
+        assert!(dl.size.height > 50.0);
+        assert!((dl.size.width - 80.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn oversized_word_overflows_without_breaking() {
+        let dl = render(
+            "<body><p>supercalifragilisticexpialidocious</p></body>",
+            (40.0, 200.0),
+        );
+        // The word is emitted in full on one (overflowing) line.
+        assert_eq!(texts(&dl), vec!["supercalifragilisticexpialidocious"]);
+    }
+
+    #[test]
+    fn rtl_words_are_reversed_for_visual_order() {
+        // Hebrew alef..gimel in logical order per word; the visual form
+        // reverses each word's characters (groundwork: no paragraph
+        // direction, LTR paragraph).
+        let dl = render(
+            "<body><p>\u{05d0}\u{05d1} \u{05d2}\u{05d3}</p></body>",
+            (400.0, 200.0),
+        );
+        assert_eq!(texts(&dl), vec!["\u{05d1}\u{05d0} \u{05d3}\u{05d2}"]);
+    }
+
+    #[test]
+    fn missing_glyphs_advance_zero_but_words_survive() {
+        // CJK is outside Go Regular's coverage: those characters advance
+        // zero and paint nothing, but the run still lays out and
+        // neighboring words keep their positions.
+        let dl = render("<body><p>a \u{4e2d}\u{6587} b</p></body>", (400.0, 200.0));
+        // One merged run (same style): "a " + zero-width word + " b".
+        assert_eq!(texts(&dl), vec!["a \u{4e2d}\u{6587} b"]);
+    }
+
+    #[test]
+    fn line_height_uses_normal_metrics() {
+        // One line at 16px: the baseline equals the paragraph top plus
+        // the strut's ascent, and the next block starts a full line
+        // height below.
+        let dl = render("<body><p>x</p><p>y</p></body>", (400.0, 400.0));
+        let ys: Vec<_> = dl
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Text { y, .. } => Some(*y),
+                DisplayItem::Rect { .. } => None,
+            })
+            .collect();
+        assert_eq!(ys.len(), 2);
+        let strut = metrics(16.0);
+        assert!((ys[0] - (8.0 + strut.ascent)).abs() < 0.5);
+        // Second paragraph one full normal line height below the first.
+        assert!((ys[1] - ys[0] - strut.line_height()).abs() < 0.5);
+    }
+}

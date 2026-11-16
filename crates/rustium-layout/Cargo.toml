@@ -1,0 +1,20 @@
+[package]
+name = "rustium-layout"
+description = "Box tree construction and layout: geometry and fragmentation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rustium-core = { workspace = true }
+rustium-css = { workspace = true }
+rustium-dom = { workspace = true }
+rustium-style = { workspace = true }
+rustium-text = { workspace = true }
+
+[dev-dependencies]
+rustium-html = { workspace = true }
+
+[lints]
+workspace = true

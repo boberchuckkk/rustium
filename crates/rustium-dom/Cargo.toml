@@ -1,0 +1,13 @@
+[package]
+name = "rustium-dom"
+description = "Document Object Model: node tree, element and attribute APIs, event target model."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rustium-core = { workspace = true }
+
+[lints]
+workspace = true

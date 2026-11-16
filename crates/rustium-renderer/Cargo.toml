@@ -1,0 +1,21 @@
+[package]
+name = "rustium-renderer"
+description = "Display list consumption and GPU-accelerated painting."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rustium-core = { workspace = true }
+rustium-layout = { workspace = true }
+rustium-platform = { workspace = true }
+rustium-text = { workspace = true }
+png = { workspace = true }
+# GPU compositor and presentation (ADR-0010). `rustium-platform` is the
+# window-host trait boundary; winit stays out of the engine.
+wgpu = { workspace = true }
+pollster = { workspace = true }
+
+[lints]
+workspace = true

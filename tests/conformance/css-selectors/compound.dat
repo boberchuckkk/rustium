@@ -1,0 +1,140 @@
+# CSS Selectors corpus: compounds and combinators.
+# Generated corpus (hand-computed expectations); see README.md for the
+# format and provenance. Only id-bearing elements are asserted.
+
+#description tag selector matches by local name
+#html
+<div id="a"><span id="b"></span></div>
+#selector
+div
+#matches
+a
+
+#description tag selector matches the other tag
+#html
+<div id="a"><span id="b"></span></div>
+#selector
+span
+#matches
+b
+
+#description class selector matches a token in a multi-token class attribute
+#html
+<p id="a" class="x y"><em id="b" class="z"></em></p>
+#selector
+.x
+#matches
+a
+
+#description class selector matches the only token
+#html
+<p id="a" class="x y"><em id="b" class="z"></em></p>
+#selector
+.z
+#matches
+b
+
+#description id selector matches exactly one element
+#html
+<p id="a"></p><p id="b"></p>
+#selector
+#b
+#matches
+b
+
+#description universal selector matches every id-bearing element
+#html
+<div id="a"><span id="b"></span></div>
+#selector
+*
+#matches
+a b
+
+#description tag and class combine in one compound
+#html
+<div id="a" class="card wide"><i id="b" class="card"></i></div>
+#selector
+div.card
+#matches
+a
+
+#description tag, two classes and id combine in one compound
+#html
+<div id="a" class="card wide"><i id="b" class="card"></i></div>
+#selector
+div.card.wide#a
+#matches
+a
+
+#description descendant combinator matches at any depth
+#html
+<div id="outer"><div id="inner"><p id="leaf"></p></div></div>
+#selector
+div p
+#matches
+leaf
+
+#description descendant combinator with id ancestor
+#html
+<div id="outer"><div id="inner"><p id="leaf"></p></div></div>
+#selector
+#inner p
+#matches
+leaf
+
+#description nested divs both match the div div descendant selector
+#html
+<div id="outer"><div id="inner"><p id="leaf"></p></div></div>
+#selector
+div div
+#matches
+inner
+
+#description child combinator matches the direct parent only
+#html
+<div id="outer"><div id="inner"><p id="leaf"></p></div></div>
+#selector
+div > p
+#matches
+leaf
+
+#description child combinator does not skip generations
+#html
+<div id="a"><div id="b"><p id="c"></p></div></div>
+#selector
+#a > p
+#matches
+
+#description next-sibling combinator matches only the immediate sibling
+#html
+<ul id="l"><li id="x"></li><li id="y"></li><li id="z"></li></ul>
+#selector
+#x + li
+#matches
+y
+
+#description subsequent-sibling combinator matches all later siblings
+#html
+<ul id="l"><li id="x"></li><li id="y"></li><li id="z"></li></ul>
+#selector
+#x ~ li
+#matches
+y z
+
+#description mixed combinators chain across generations
+#html
+<div id="a"><ul id="b"><li id="c"><em id="d"></em></li></ul></div>
+#selector
+div > ul > li em
+#matches
+d
+
+#description a selector list unions the matches of its selectors
+#html
+<ul id="l"><li id="x"></li><li id="y"></li><li id="z"></li></ul>
+#selector
+#x + li
+#selector
+#z
+#matches
+y z
