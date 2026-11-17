@@ -36,8 +36,16 @@ fn assert_gpu_parity(fixture: &str) {
         .expect("gpu paint");
     let software = Raster::paint(&page.display_list, GOLDEN_VIEWPORT);
 
-    assert_eq!(frame.width, software.width, "canvas width differs ({fixture})");
-    assert_eq!(frame.height, software.height, "canvas height differs ({fixture})");
+    assert_eq!(
+        frame.width,
+        software.width(),
+        "canvas width differs ({fixture})"
+    );
+    assert_eq!(
+        frame.height,
+        software.height(),
+        "canvas height differs ({fixture})"
+    );
     assert_eq!(
         frame.pixels,
         software.pixels(),
@@ -77,7 +85,7 @@ fn gpu_parity_synthetic_100_blocks() {
          </style></head><body>",
     );
     for index in 0..100 {
-        let _ = std::fmt::Write::write!(
+        let _ = write!(
             &mut html,
             "<div class=\"boxed\"><h2>Section {index} heading</h2>\
              <p class=\"body\">Paragraph {index} with enough words to wrap at a narrow viewport, \
@@ -98,8 +106,8 @@ fn gpu_parity_synthetic_100_blocks() {
     let frame = gpu.paint(&list, viewport).expect("gpu paint");
     let software = Raster::paint(&list, viewport);
 
-    assert_eq!(frame.width, software.width);
-    assert_eq!(frame.height, software.height);
+    assert_eq!(frame.width, software.width());
+    assert_eq!(frame.height, software.height());
     assert_eq!(
         frame.pixels,
         software.pixels(),

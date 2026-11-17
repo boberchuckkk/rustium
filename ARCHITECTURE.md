@@ -1,8 +1,4 @@
 # Rustium Architecture
-         │                  │                     │                │
-         │                  │                     ▼                ▼
-         │                  │              rustium-text (font data, metrics,
-         │                  │              measurement; ADR-0009)
 
 Status: living document (owned by the project; updated as decisions change).
 
@@ -40,7 +36,7 @@ Non-goals:
 The engine is a Cargo workspace. Each crate owns one stage of the pipeline
 and a clear API surface. Crates are versioned in lockstep with the workspace.
 
-| Crate                 | Responsibility                                                            | Status (Phase 4)      |
+| Crate                 | Responsibility                                                            | Status (Phase 5)      |
 |-----------------------|---------------------------------------------------------------------------|-----------------------|
 | `rustium-core`        | Versioning, engine-wide error model, cross-cutting primitives             | implemented (minimal) |
 | `rustium-html`        | HTML tokenization and tree construction                                   | implemented (Phase 2: full html5ever tree construction, namespaces, DOCTYPE, template contents, fragment parsing; conformance corpus 94% of runnable) |
@@ -49,16 +45,16 @@ and a clear API surface. Crates are versioned in lockstep with the workspace.
 | `rustium-style`       | Selector matching, cascade, computed values                               | implemented (Phase 3: complex selector matching, full cascade sort over UA+author origins with `!important`, per-property inheritance table in `docs/css.md`; Phase 4: `display: inline` as a real value) |
 | `rustium-text`        | Font data, metrics, measurement, whitespace, bidi groundwork, glyph rasterization | implemented (Phase 4: embedded Go Regular font via `ab_glyph`, ADR-0009) |
 | `rustium-layout`      | Box tree, block/inline/flex/grid layout, fragmentation                    | implemented (Phase 4: block layout + inline line boxes, greedy word wrap over real font metrics, baseline alignment) |
-| `rustium-renderer`    | Display list consumption, painting, presentation                          | implemented (Phase 4: software raster + anti-aliased real-font glyphs; GPU backend Phase 5) |
+| `rustium-renderer`    | Display list consumption, painting, presentation                          | implemented (Phase 4: software raster + anti-aliased real-font glyphs; Phase 5: GPU compositor over `wgpu` compute — ADR-0010 — byte-identical to the software path, plus surface presentation) |
          │                  │                     │                │
          │                  │                     ▼                ▼
 | `rustium-network`     | HTTP(S) fetch pipeline, cache hooks                                       | scaffold              |
 | `rustium-storage`     | HTTP cache, cookies, future site storage                                  | scaffold              |
 | `rustium-security`    | Origin model, CSP hooks, sandbox boundaries                               | scaffold             |
-| `rustium-platform`    | OS abstraction: threads, timers, filesystem, windowing traits             | scaffold              |
+| `rustium-platform`    | OS abstraction: threads, timers, filesystem, windowing traits             | implemented (Phase 5: `WindowHost` window boundary trait; winit implementation behind the `winit` feature — ADR-0010) |
 | `rustium-shell`       | Engine facade: assembly, page lifecycle, frame scheduling                 | implemented (Phase 1: `render_page` static path) |
 | `rustium-test-browser`| Diagnostic binary (not a browser UI)                                      | implemented (minimal) |
-| `rustium-bench`       | Benchmarks: startup, memory, CPU, rendering, resource loading             | implemented (startup + Phase 1/2 CPU) |
+| `rustium-bench`       | Benchmarks: startup, memory, CPU, rendering, resource loading             | implemented (startup + Phase 1/2/4 CPU + Phase 5 GPU) |
 | `rustium-conformance` | Conformance harness for vendored corpora                                  | implemented (Phase 2: html5lib tree corpus; Phase 3: generated CSS selectors + cascade corpora, regression gates) |
 | `rustium-integration` | Workspace-level integration tests                                         | implemented (Phase 1 golden images) |
 
@@ -81,10 +77,12 @@ data-flow edges (implemented incrementally as crates gain content):
         │                  │                               │
         ▼                  ▼                               ▼
   rustium-dom ──────▶ rustium-style ─────▶ rustium-layout ────▶ rustium-renderer
-        │                  │                     │                │
-        │                  │                     ▼                ▼
-        │                  │              rustium-text (font data, metrics,
-        │                  │              measurement; ADR-0009)
+        │                  │                     │                │        │
+        │                  │                     ▼                ▼        ▼
+        │                  │              rustium-text (font       rustium-platform
+        │                  │              data, metrics,          (window boundary
+        │                  │              measurement;            trait; winit behind
+        │                  │              ADR-0009)                 a feature; ADR-0010)
         ▼                  │
   rustium-js ───▶ rustium-webapi
   rustium-network ───▶ rustium-storage
@@ -116,6 +114,11 @@ Hard rules:
 6. **Platform boundary.** OS-specific code lives only in
    `rustium-platform` (and backend-specific code in `rustium-renderer`).
    Shared engine code must compile for all targets without `cfg` forks.
+   - `rustium-renderer` depends on `rustium-platform` only through the
+     `WindowHost` trait (window handles + size + redraw requests;
+     ADR-0010) — never on a concrete windowing toolkit. The `winit`
+     implementation lives in `rustium-platform` behind an optional
+     feature that only applications enable.
 
 Dependency edges are declared in each crate's `Cargo.toml` and reviewed in
 code review; an edge not listed here requires an ADR.
@@ -242,4 +245,12 @@ template. Current records:
   software raster path for tests).
 - ADR-0006 — Dual licensing `MIT OR Apache-2.0` and dependency license
   compatibility rules.
+- ADR-0007 — Phase 1 text rendering with an embedded monospace bitmap
+  font (superseded by ADR-0009 in Phase 4).
+- ADR-0008 — Keep the in-crate CSS parser for Phase 3; defer
+  `cssparser` (re-evaluation point recorded).
+- ADR-0009 — Phase 4 text pipeline: `rustium-text`, `ab_glyph`,
+  embedded Go Regular.
+- ADR-0010 — GPU compositor: `wgpu` 30 compute path over the display
+  list, `rustium-platform::WindowHost` boundary.
 

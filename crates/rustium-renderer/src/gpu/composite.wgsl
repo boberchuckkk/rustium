@@ -54,8 +54,9 @@ fn composite(@builtin(global_invocation_id) gid : vec3<u32>) {
     var dst = vec4<u32>(255u, 255u, 255u, 255u);
 
     // Walk this row's document-ordered instance bucket.
-    let last = row_offsets[py + 1u];
-    var k = row_offsets[py];
+    let pyu = u32(py);
+    let last = row_offsets[pyu + 1u];
+    var k = row_offsets[pyu];
     loop {
         if (k >= last) {
             break;

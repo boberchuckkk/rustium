@@ -29,10 +29,13 @@ fn corpus_display_list() -> rustium_layout::DisplayList {
 /// adapter/device acquisition is startup cost, not frame cost.
 fn bench_gpu_paint(c: &mut Criterion) {
     let list = corpus_display_list();
-    let mut renderer = GpuRenderer::headless().expect("GPU adapter available (ADR-0010: loud failure, no fallback)");
+    let mut renderer = GpuRenderer::headless()
+        .expect("GPU adapter available (ADR-0010: loud failure, no fallback)");
     c.bench_function("gpu/paint/100_blocks", |b| {
         b.iter(|| {
-            let frame = renderer.paint(black_box(&list), VIEWPORT).expect("gpu paint");
+            let frame = renderer
+                .paint(black_box(&list), VIEWPORT)
+                .expect("gpu paint");
             black_box(frame.pixels.len());
         });
     });

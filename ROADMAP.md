@@ -185,8 +185,35 @@ baseline recorded.
 - Windowing traits in `rustium-platform` used by the test browser to show
   a live window.
 
-Exit criteria: GPU path renders the Phase 4 outputs with golden-image
-parity; rendering benchmarks (frame time distribution) recorded.
+Status: done (2026-11-17, ADR-0010).
+
+- `GpuRenderer` in `rustium-renderer` (`wgpu` 30.0.2): one compute
+  dispatch per frame over an `rgba8uint` storage texture; rect and
+  per-character glyph instances in CSR scanline buckets preserving
+  document order; R8Uint glyph atlas; integer math replicates the
+  software raster's `blend_pixel`/`fill_rect`/`draw_text` exactly
+  (including per-pixel glyph rounding), so the GPU path is
+  **byte-identical** to the software path — pinned by a 5-fixture
+  parity gate, not assumed.
+- `paint()` (headless readback via `copy_texture_to_buffer`) and
+  `present()` (composite + fullscreen-triangle blit to a `wgpu`
+  surface, Fifo).
+- `rustium-platform`: the `WindowHost` trait (object-safe, window
+  handles + size + redraw) with the winit 0.30 implementation behind
+  the `winit` feature; the test browser gained a `window <file>
+  [width] [height]` command rendering live through the GPU path.
+- Tests: 5 gpu parity tests (200×150 fixtures + a synthetic 100-block
+  page at 320×480), 5 renderer GPU unit tests (incl. the glyph
+  instance↔per-pixel-rounding equivalence); workspace test suite passes.
+- Benchmarks: `gpu/paint/100_blocks` added; baseline in
+  `docs/baselines/phase5.md` (GPU paint incl. readback ~5.9 ms vs
+  software paint ~32 ms on the development machine).
+- Documented limits (ADR-0010): DPR treated as 1, single-sample, no
+  damage tracking/incremental compositing, canvas taller than the
+  adapter texture limit fails loudly.
+
+Exit criteria: met — GPU path renders the Phase 4 outputs with
+golden-image (byte-identical) parity; rendering benchmarks recorded.
 
 ## Phase 6 — JavaScript integration
 

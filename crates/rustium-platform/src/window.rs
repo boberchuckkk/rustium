@@ -64,29 +64,31 @@ mod winit_window {
     // Forwarded verbatim: winit's rwh_06 impls are safe to call through
     // this wrapper because the wrapper lives as long as the window.
     impl HasWindowHandle for WinitWindow {
-        fn window_handle(
-            &self,
-        ) -> Result<raw_window_handle::WindowHandle<'_>, HandleError> {
+        fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, HandleError> {
             self.window.window_handle()
         }
     }
 
     impl HasDisplayHandle for WinitWindow {
-        fn display_handle(
-            &self,
-        ) -> Result<raw_window_handle::DisplayHandle<'_>, HandleError> {
+        fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, HandleError> {
             self.window.display_handle()
         }
     }
 
     #[cfg(test)]
     mod tests {
-        // Structural test only: the trait object must be usable as
-        // `dyn WindowHost` (object safety) — enforced at compile time.
+        // Compile-time check: assigning a function that takes a trait
+        // object requires `dyn WindowHost` to be constructible, i.e.
+        // the trait stays object-safe (it is used as `dyn WindowHost`
+        // in `GpuRenderer::present`).
         #[test]
         fn window_host_is_object_safe() {
-            fn accepts(_: &dyn super::super::WindowHost) {}
-            accepts as fn(&dyn super::super::WindowHost);
+            // Type-level assertion: naming `dyn WindowHost` as an
+            // unsized type argument requires the trait to be
+            // dyn-compatible (object-safe), which
+            // `GpuRenderer::present` relies on via `&dyn WindowHost`.
+            fn assert_object_safe<T: ?Sized>() {}
+            assert_object_safe::<dyn super::WindowHost>();
         }
     }
 }

@@ -29,6 +29,8 @@
 pub mod window;
 
 pub use window::WindowHost;
+#[cfg(feature = "winit")]
+pub use window::WinitWindow;
 
 /// Version of the `rustium-platform` crate (equal to the workspace version).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -42,7 +42,7 @@ Key documents:
 
 ## Building and testing
 
-Requirements: a stable Rust toolchain ≥ 1.85 (see `rust-toolchain.toml`).
+Requirements: a stable Rust toolchain ≥ 1.87 (see `rust-toolchain.toml`).
 
 ```sh
 cargo build --workspace            # build everything
@@ -56,21 +56,29 @@ cargo run -p rustium-test-browser -- --version
 
 ## Current status
 
-**Phase 4 — Inline layout and text** (see [ROADMAP.md](ROADMAP.md)):
+**Phase 5 — GPU rendering path** (see [ROADMAP.md](ROADMAP.md)):
 HTML → DOM → CSS subset → style → layout (block + inline line boxes) →
-display list → software raster with a real font (embedded Go Regular,
-ADR-0009). A local file renders to a PNG image:
+display list → rendering. Two byte-identical paint paths (ADR-0010):
+
+- **Software raster** to a PNG image:
 
 ```sh
 cargo run -p rustium-test-browser -- render page.html out.png 200 150
 ```
 
-Golden-image tests pin the rendered output deterministically. The
-implemented subset is deliberately small and documented (compound
-selectors, seven CSS properties, block/inline layout, proportional text
-measurement, character-level bidi groundwork); everything outside the
-subset fails loudly or is skipped and counted, never silently faked.
-See ARCHITECTURE.md §2 for the per-crate status.
+- **GPU compositor** (`wgpu` compute, byte-identical output) to a live
+  window:
+
+```sh
+cargo run -p rustium-test-browser -- window page.html 320 480
+```
+
+Golden-image and GPU-parity tests pin the rendered output
+deterministically. The implemented subset is deliberately small and
+documented (compound selectors, seven CSS properties, block/inline
+layout, proportional text measurement, character-level bidi groundwork);
+everything outside the subset fails loudly or is skipped and counted,
+never silently faked. See ARCHITECTURE.md §2 for the per-crate status.
 
 ## License
 

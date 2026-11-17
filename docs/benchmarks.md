@@ -13,8 +13,8 @@ See MEMORY.md for the philosophy (measure, don't assume).
 |---------------------|-------------------|------------------|----------|
 | `benches/startup.rs`| startup           | Phase 0 (harness validation), Phase 1 (real) | Engine assembly and first-frame paths |
 | `benches/memory.rs` | memory            | Phase 1+         | Live/peak allocations per scenario (counting allocator harness) |
-| `benches/cpu.rs`    | cpu               | Phase 1+         | HTML parse, CSS parse, selector matching, cascade, layout |
-| `benches/rendering.rs` | rendering      | Phase 1+ (raster), Phase 5+ (GPU) | Display list build + paint frame times |
+| `benches/cpu.rs`    | cpu               | Phase 1+         | HTML parse, CSS parse, selector matching, cascade, layout, software paint, text primitives, DOM mutation scenarios |
+| `benches/gpu.rs`    | gpu               | Phase 5 (ADR-0010) | `GpuRenderer::paint` frame time (batch + dispatch + readback) over the shared `cpu.rs` corpus |
 | `benches/resource_loading.rs` | resource_loading | Phase 7+ | Fetch pipeline latency/throughput against loopback servers |
 
 ## 2. Rules
@@ -38,9 +38,17 @@ their components, not as empty placeholders.
 `benches/cpu.rs` landed with the pipeline: full pipeline + stage-isolated
 groups (HTML parse, CSS parse, style recalc, layout, paint) over a
 committed synthetic 100-block document corpus at a 320×480 viewport.
-First baseline: `docs/baselines/phase1.md`. `benches/memory.rs`,
-`rendering.rs` (GPU leg) and `resource_loading.rs` still await their
-components and must not exist as placeholders.
+First baseline: `docs/baselines/phase1.md`. `benches/memory.rs` and
+`resource_loading.rs` still await their components and must not exist as
+placeholders.
+
+## 3c. Phase 5 status
+
+`benches/gpu.rs` landed with the GPU compositor (ADR-0010): it measures
+the full `GpuRenderer::paint` frame over the same shared corpus as
+`cpu.rs` (corpus moved to `rustium-bench`'s library so both benches
+consume identical inputs). First GPU baseline:
+`docs/baselines/phase5.md`.
 
 ## 4. Reporting
 

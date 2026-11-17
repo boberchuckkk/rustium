@@ -45,10 +45,12 @@ fn main() {
         Some("window") => {
             let (input, width, height) = match (args.get(1), args.get(2), args.get(3)) {
                 (Some(input), width, height) => {
-                    let width: f32 = width.map_or("800", String::as_str)
+                    let width: f32 = width
+                        .map_or("800", String::as_str)
                         .parse()
                         .unwrap_or_else(|_| exit_with("width must be a number"));
-                    let height: f32 = height.map_or("600", String::as_str)
+                    let height: f32 = height
+                        .map_or("600", String::as_str)
                         .parse()
                         .unwrap_or_else(|_| exit_with("height must be a number"));
                     (input.clone(), width, height)

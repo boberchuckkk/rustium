@@ -17,12 +17,12 @@ use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::window::{Window, WindowAttributes};
+use winit::window::{WindowAttributes, WindowId};
 
 use rustium_layout::{DisplayList, Size};
-use rustium_platform::WinitWindow;
+use rustium_platform::{WindowHost, WinitWindow};
 use rustium_renderer::GpuRenderer;
-use rustium_shell::RenderedPage;
+use rustium_shell::{RenderedPage, render_page};
 
 /// Runs the live-window command: loads `input`, opens a window of the
 /// requested CSS-pixel size (DPR treated as 1) and presents the painted
@@ -111,6 +111,9 @@ impl App {
             return;
         };
         let (width, height) = window.inner_size();
+        // Window sizes here are user-requested (≤ 16384), far inside
+        // f32's exact-integer range, so the conversion is exact.
+        #[allow(clippy::cast_precision_loss)]
         let viewport = Size {
             width: width as f32,
             height: height as f32,
@@ -151,16 +154,19 @@ impl ApplicationHandler for App {
     fn window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
-        _window_id: Window::Id,
+        _window_id: WindowId,
         event: WindowEvent,
     ) {
         match event {
             WindowEvent::CloseRequested => {
-                event_loop.set_control_flow(ControlFlow::Exit);
+                event_loop.exit();
             }
             WindowEvent::Resized(size) => {
                 if size.width > 0 && size.height > 0 {
                     // DPR treated as 1: physical pixels are CSS pixels.
+                    // Sizes are bounded by the window manager, inside
+                    // f32's exact-integer range.
+                    #[allow(clippy::cast_precision_loss)]
                     self.rerender(Size {
                         width: size.width as f32,
                         height: size.height as f32,

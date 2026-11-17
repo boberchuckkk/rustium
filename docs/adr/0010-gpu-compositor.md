@@ -96,8 +96,15 @@ renderer stays a display-list consumer (ADR-0005):
     and the fill color.
   - `Text` → one instance **per character with ink**: the glyph is
     rasterized once into a texture atlas and the instance carries the
-    glyph's pixel-aligned screen origin (`round(pen + offset)`, matching
-    the per-pixel rounding above), its atlas slot, and the color.
+    glyph's screen mapping, computed to reproduce the software path's
+    *per-pixel* rounding exactly: the instance starts at the first
+    coverage column/row whose `(base + index).round()` is non-negative
+    (pixels rounding negative are clipped by the software too). This
+    matters at half-fraction origins that cross pixel 0 —
+    `round(-2.5 + 3) = 1` while `round(-2.5) + 3 = 0`, so a plain
+    "round the origin once" is **not** equivalent; the instance mapping
+    is pinned by unit tests against the per-pixel formula. The instance
+    also carries the glyph's atlas slot origin and the color.
 - **Scanline buckets**: a CSR structure (`row_offsets`, `row_items`)
   maps every canvas row to the document-ordered list of instances whose
   vertical span covers that row. The shader walks one row's bucket per

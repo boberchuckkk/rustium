@@ -60,6 +60,37 @@ const READBACK_ROW_ALIGNMENT: u32 = 256;
 /// Compute dispatch workgroup side.
 const WORKGROUP: u32 = 16;
 
+/// The instance descriptor: every native backend enabled, defaults
+/// otherwise (the struct has no `Default` impl in wgpu 30).
+fn instance_descriptor() -> wgpu::InstanceDescriptor {
+    wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::all(),
+        flags: wgpu::InstanceFlags::default(),
+        memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+        backend_options: wgpu::BackendOptions::default(),
+        display: None,
+    }
+}
+
+/// Prefers the un-sRGB `Rgba8Unorm` surface format (the blit shader
+/// writes linear values converted /255; sRGB formats would re-encode
+/// them and darken the output); otherwise falls back to the first
+/// supported format.
+fn surface_format(capabilities: &wgpu::SurfaceCapabilities) -> wgpu::TextureFormat {
+    capabilities
+        .formats
+        .iter()
+        .copied()
+        .find(|format| *format == wgpu::TextureFormat::Rgba8Unorm)
+        .unwrap_or_else(|| {
+            capabilities
+                .formats
+                .first()
+                .copied()
+                .unwrap_or(wgpu::TextureFormat::Bgra8Unorm)
+        })
+}
+
 /// One paint operation record consumed by the composite shader
 /// (`struct Instance` in `composite.wgsl`; the field order must match).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -198,17 +229,20 @@ impl GlyphAtlas {
         let mut slot = self.place(w, h)?;
         slot.off_x = glyph.offset_x;
         slot.off_y = glyph.offset_y;
-        self.ensure_texture(device, queue)?;
+        self.ensure_texture(device, queue);
         GlyphAtlas::write(
             queue,
             &self.texture.as_ref().expect("texture ensured").0,
             &slot,
             &glyph.coverage,
         );
-        self.slots.insert(key, SlotData {
-            slot,
-            coverage: glyph.coverage,
-        });
+        self.slots.insert(
+            key,
+            SlotData {
+                slot,
+                coverage: glyph.coverage,
+            },
+        );
         Ok(Some(slot))
     }
 
@@ -259,7 +293,9 @@ impl GlyphAtlas {
         let mut next = self.wanted.max(1);
         while next < required {
             next = next.checked_mul(2).ok_or_else(|| {
-                Error::Gpu(format!("glyph atlas growth past u32 range for {required}px glyph"))
+                Error::Gpu(format!(
+                    "glyph atlas growth past u32 range for {required}px glyph"
+                ))
             })?;
         }
         if next > self.max_size {
@@ -274,16 +310,15 @@ impl GlyphAtlas {
 
     /// Creates the atlas texture at [`GlyphAtlas::wanted`] if missing or
     /// stale, refilling every existing slot at unchanged coordinates.
-    ///
-    /// # Errors
-    /// Returns [`Error::Gpu`] when the texture cannot be created.
-    fn ensure_texture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), Error> {
+    /// (Infallible today: `write_texture` reports errors through the
+    /// device's error handler, not a `Result`.)
+    fn ensure_texture(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         if self
             .texture
             .as_ref()
             .is_some_and(|(texture, _)| texture.size().width == self.wanted)
         {
-            return Ok(());
+            return;
         }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("rustium-glyph-atlas"),
@@ -310,7 +345,6 @@ impl GlyphAtlas {
                 &data.coverage,
             );
         }
-        Ok(())
     }
 
     /// Writes one slot's coverage bytes into the atlas texture.
@@ -466,8 +500,9 @@ impl<'window> GpuRenderer<'window> {
     /// Returns [`Error::Gpu`] when no adapter/device is available.
     pub fn headless() -> Result<Self, Error> {
         let instance = wgpu::Instance::new(instance_descriptor());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-            .map_err(|err| Error::Gpu(format!("no usable GPU adapter: {err}")))?;
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .map_err(|err| Error::Gpu(format!("no usable GPU adapter: {err}")))?;
         GpuRenderer::from_adapter(instance, adapter, None)
     }
 
@@ -478,7 +513,7 @@ impl<'window> GpuRenderer<'window> {
     /// # Errors
     /// Returns [`Error::Gpu`] when the surface, adapter or device
     /// cannot be created.
-    pub fn for_window<W>(host: &W) -> Result<Self, Error>
+    pub fn for_window<W>(host: &'window W) -> Result<Self, Error>
     where
         W: WindowHost + ?Sized,
     {
@@ -498,9 +533,14 @@ impl<'window> GpuRenderer<'window> {
 
     /// Shared construction: device, pipelines and atlas from an adapter.
     ///
+    /// The length is one linear construction sequence (device →
+    /// composite pipeline → blit pipeline → atlas); splitting it would
+    /// scatter the construction context without clarifying anything.
+    ///
     /// # Errors
     /// Returns [`Error::Gpu`] on device acquisition or shader/pipeline
     /// creation failure.
+    #[allow(clippy::too_many_lines)]
     fn from_adapter(
         instance: wgpu::Instance,
         adapter: wgpu::Adapter,
@@ -510,8 +550,10 @@ impl<'window> GpuRenderer<'window> {
         // documents (canvas height = document height) are representable;
         // larger canvases fail loudly at paint time.
         let max_dimension = adapter.limits().max_texture_dimension_2d;
-        let mut limits = wgpu::Limits::default();
-        limits.max_texture_dimension_2d = max_dimension;
+        let limits = wgpu::Limits {
+            max_texture_dimension_2d: max_dimension,
+            ..wgpu::Limits::default()
+        };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("rustium"),
             required_features: wgpu::Features::empty(),
@@ -520,7 +562,7 @@ impl<'window> GpuRenderer<'window> {
         }))
         .map_err(|err| Error::Gpu(format!("GPU device request failed: {err}")))?;
 
-        let composite_module = device.create_shader_module(&wgpu::ShaderModuleDescriptor {
+        let composite_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rustium-composite"),
             source: wgpu::ShaderSource::Wgsl(COMPOSITE_WGSL.into()),
         });
@@ -581,11 +623,13 @@ impl<'window> GpuRenderer<'window> {
         });
         let composite_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("rustium-composite-pipeline"),
-            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("rustium-composite-layout"),
-                bind_group_layouts: &[&composite_bgl],
-                push_constant_ranges: &[],
-            })),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("rustium-composite-layout"),
+                    bind_group_layouts: &[Some(&composite_bgl)],
+                    immediate_size: 0,
+                }),
+            ),
             module: &composite_module,
             entry_point: Some(COMPOSITE_ENTRY),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -598,7 +642,7 @@ impl<'window> GpuRenderer<'window> {
             Some(surface) => {
                 let capabilities = surface.get_capabilities(&adapter);
                 let format = surface_format(&capabilities);
-                let blit_module = device.create_shader_module(&wgpu::ShaderModuleDescriptor {
+                let blit_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("rustium-blit"),
                     source: wgpu::ShaderSource::Wgsl(BLIT_WGSL.into()),
                 });
@@ -617,11 +661,13 @@ impl<'window> GpuRenderer<'window> {
                 });
                 let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("rustium-blit-pipeline"),
-                    layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                        label: Some("rustium-blit-layout"),
-                        bind_group_layouts: &[&blit_bgl],
-                        push_constant_ranges: &[],
-                    })),
+                    layout: Some(
+                        &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                            label: Some("rustium-blit-layout"),
+                            bind_group_layouts: &[Some(&blit_bgl)],
+                            immediate_size: 0,
+                        }),
+                    ),
                     vertex: wgpu::VertexState {
                         module: &blit_module,
                         entry_point: Some(BLIT_VS_ENTRY),
@@ -641,7 +687,7 @@ impl<'window> GpuRenderer<'window> {
                     primitive: wgpu::PrimitiveState::default(),
                     depth_stencil: None,
                     multisample: wgpu::MultisampleState::default(),
-                    multiview: None,
+                    multiview_mask: None,
                     cache: None,
                 });
                 (Some(pipeline), blit_bgl)
@@ -732,37 +778,79 @@ impl<'window> GpuRenderer<'window> {
 
         // The atlas texture must exist even when no glyph was drawn
         // (the shader always binds it).
-        self.atlas.ensure_texture(&self.device, &self.queue)?;
-
-        // Canvas texture (recreated only when the size changes; every
-        // pixel is written by the dispatch, so no clear is needed).
-        if self.canvas_size != (canvas_w, canvas_h) {
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("rustium-canvas"),
-                size: wgpu::Extent3d {
-                    width: canvas_w,
-                    height: canvas_h,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: CANVAS_FORMAT,
-                usage: wgpu::TextureUsages::STORAGE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            self.canvas = Some((texture, view));
-            self.canvas_size = (canvas_w, canvas_h);
-            self.buffers.generation += 1;
-        }
+        self.atlas.ensure_texture(&self.device, &self.queue);
+        self.ensure_canvas(canvas_w, canvas_h);
 
         // Upload the frame's buffers (grown only when needed).
         let instance_bytes = instance_bytes(&instances);
         let row_item_bytes = u32_bytes(&row_items);
         let row_offset_bytes = u32_bytes(&row_offsets);
+        let (instances_buffer, row_items_buffer, row_offsets_buffer) =
+            self.upload_frame(&instance_bytes, &row_item_bytes, &row_offset_bytes);
+        let bind_group =
+            self.ensure_bind_group(&instances_buffer, &row_items_buffer, &row_offsets_buffer);
+
+        // One dispatch over the whole canvas; every thread stores its
+        // final color, so no clear pass exists.
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("rustium-composite"),
+            });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("rustium-composite-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.composite_pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(
+                canvas_w.div_ceil(WORKGROUP),
+                canvas_h.div_ceil(WORKGROUP),
+                1,
+            );
+        }
+        self.queue.submit([encoder.finish()]);
+        Ok((canvas_w, canvas_h))
+    }
+
+    /// Creates the canvas texture when the size changed (every pixel is
+    /// written by the dispatch, so no clear pass is needed).
+    fn ensure_canvas(&mut self, canvas_w: u32, canvas_h: u32) {
+        if self.canvas_size == (canvas_w, canvas_h) {
+            return;
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rustium-canvas"),
+            size: wgpu::Extent3d {
+                width: canvas_w,
+                height: canvas_h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: CANVAS_FORMAT,
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.canvas = Some((texture, view));
+        self.canvas_size = (canvas_w, canvas_h);
+        self.buffers.generation += 1;
+    }
+
+    /// Uploads the frame's serialized buffers, growing (and replacing)
+    /// them only when the frame outgrows the current capacity. The
+    /// upload itself is a queue operation (no encoder needed).
+    fn upload_frame(
+        &mut self,
+        instance_bytes: &[u8],
+        row_item_bytes: &[u8],
+        row_offset_bytes: &[u8],
+    ) -> (wgpu::Buffer, wgpu::Buffer, wgpu::Buffer) {
         let FrameBuffers {
             instances: instances_slot,
             instance_cap,
@@ -770,7 +858,6 @@ impl<'window> GpuRenderer<'window> {
             row_item_cap,
             row_offsets: row_offsets_slot,
             row_offset_cap,
-            bind_group,
             generation,
             ..
         } = &mut self.buffers;
@@ -798,81 +885,72 @@ impl<'window> GpuRenderer<'window> {
             "rustium-row-offsets",
             generation,
         );
-        self.queue.write_buffer(&instances_buffer, 0, &instance_bytes);
-        self.queue.write_buffer(&row_items_buffer, 0, &row_item_bytes);
-        self.queue.write_buffer(&row_offsets_buffer, 0, &row_offset_bytes);
+        self.queue
+            .write_buffer(&instances_buffer, 0, instance_bytes);
+        self.queue
+            .write_buffer(&row_items_buffer, 0, row_item_bytes);
+        self.queue
+            .write_buffer(&row_offsets_buffer, 0, row_offset_bytes);
+        (instances_buffer, row_items_buffer, row_offsets_buffer)
+    }
 
-        // Bind group (rebuilt when any bound resource changed).
-        let bind_group = match bind_group {
-            Some((version, group)) if *version == *generation => group.clone(),
-            _ => {
-                let (_, canvas_view) = self.canvas.as_ref().expect("canvas created above");
-                let (_, atlas_view) = self.atlas.texture.as_ref().expect("atlas ensured above");
-                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("rustium-composite-bind-group"),
-                    layout: &self.composite_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: wgpu::BindingResource::TextureView(canvas_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(atlas_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer: &instances_buffer,
-                                offset: 0,
-                                size: None,
-                            }),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer: &row_items_buffer,
-                                offset: 0,
-                                size: None,
-                            }),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer: &row_offsets_buffer,
-                                offset: 0,
-                                size: None,
-                            }),
-                        },
-                    ],
-                });
-                *bind_group = Some((*generation, group.clone()));
-                group
+    /// Returns the composite bind group, rebuilding it when any bound
+    /// resource was replaced since the last frame (canvas, atlas or a
+    /// grown buffer).
+    fn ensure_bind_group(
+        &mut self,
+        instances_buffer: &wgpu::Buffer,
+        row_items_buffer: &wgpu::Buffer,
+        row_offsets_buffer: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        let generation = self.buffers.generation;
+        if let Some((version, group)) = &self.buffers.bind_group {
+            if *version == generation {
+                return group.clone();
             }
-        };
-
-        // One dispatch over the whole canvas; every thread stores its
-        // final color, so no clear pass exists.
-        let encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("rustium-composite"),
-            });
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("rustium-composite-pass"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.composite_pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups(
-                canvas_w.div_ceil(WORKGROUP),
-                canvas_h.div_ceil(WORKGROUP),
-                1,
-            );
         }
-        self.queue.submit([encoder.finish()]);
-        Ok((canvas_w, canvas_h))
+        let (_, canvas_view) = self.canvas.as_ref().expect("canvas ensured");
+        let (_, atlas_view) = self.atlas.texture.as_ref().expect("atlas ensured");
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rustium-composite-bind-group"),
+            layout: &self.composite_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(canvas_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(atlas_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: instances_buffer,
+                        offset: 0,
+                        size: None,
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: row_items_buffer,
+                        offset: 0,
+                        size: None,
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: row_offsets_buffer,
+                        offset: 0,
+                        size: None,
+                    }),
+                },
+            ],
+        });
+        self.buffers.bind_group = Some((generation, group.clone()));
+        group
     }
 
     /// Builds one glyph instance per character with ink, walking the pen
@@ -880,6 +958,14 @@ impl<'window> GpuRenderer<'window> {
     /// span cannot touch the canvas are skipped (they paint nothing on
     /// the software path either), and the pen advances for every
     /// character — including missing ones.
+    ///
+    /// The screen mapping is the software path's *per-pixel* rounding,
+    /// emulated exactly (see [`first_painted_index`]): the instance
+    /// starts at the first coverage column/row whose rounded pixel is
+    /// non-negative, so its affine 1:1 coverage blit reproduces
+    /// `(base + index).round()` for every on-screen pixel — including
+    /// the half-fraction crossing at pixel 0 that plain "round the
+    /// origin once" gets wrong.
     ///
     /// # Errors
     /// Returns [`Error::Gpu`] when the atlas cannot hold a glyph.
@@ -898,16 +984,30 @@ impl<'window> GpuRenderer<'window> {
     ) -> Result<(), Error> {
         let mut pen_x = x;
         for character in text.chars() {
-            if let Some(slot) = self.atlas.slot(character, font_size, &self.device, &self.queue)? {
-                // The software path rounds per pixel:
-                // `(base_x + column).round()`. `column` is an integer,
-                // and round-half-away is invariant under integer
-                // translation, so the glyph origin rounds once (this
-                // equivalence is pinned by a unit test).
-                let gx0 = (pen_x + slot.off_x).round() as i32;
-                let gy0 = (baseline_y + slot.off_y).round() as i32;
-                let gx1 = gx0 + slot.w as i32;
-                let gy1 = gy0 + slot.h as i32;
+            if let Some(slot) = self
+                .atlas
+                .slot(character, font_size, &self.device, &self.queue)?
+            {
+                let base_x = pen_x + slot.off_x;
+                let base_y = baseline_y + slot.off_y;
+                // First coverage index the software actually paints:
+                // pixels rounding to negative coordinates are clipped
+                // by `blend_pixel`.
+                let Some(c0) = first_painted_index(base_x, slot.w) else {
+                    pen_x += advance(character, font_size);
+                    continue;
+                };
+                let Some(r0) = first_painted_index(base_y, slot.h) else {
+                    pen_x += advance(character, font_size);
+                    continue;
+                };
+                // The first painted pixel's rounded screen position; the
+                // mapping stays affine from here on (pinned by unit
+                // tests against the per-pixel formula).
+                let gx0 = (base_x + f32_from(c0)).round() as i32;
+                let gy0 = (base_y + f32_from(r0)).round() as i32;
+                let gx1 = gx0 + (slot.w - c0) as i32;
+                let gy1 = gy0 + (slot.h - r0) as i32;
                 // Skip glyphs that cannot touch the canvas (span test in
                 // i64 so no overflow is possible).
                 if i64::from(gx1) <= 0
@@ -923,8 +1023,8 @@ impl<'window> GpuRenderer<'window> {
                     y0: gy0,
                     x1: gx1,
                     y1: gy1,
-                    ax: slot.x,
-                    ay: slot.y,
+                    ax: slot.x + c0,
+                    ay: slot.y + r0,
                     r: u32::from(color.r),
                     g: u32::from(color.g),
                     b: u32::from(color.b),
@@ -951,6 +1051,11 @@ impl<'window> GpuRenderer<'window> {
     /// # Errors
     /// Returns [`Error::Gpu`] on any GPU resource or synchronization
     /// failure.
+    ///
+    /// # Panics
+    /// Panics only on an internal invariant violation (the canvas must
+    /// exist after `composite` succeeded); display-list-driven
+    /// conditions are reported as [`Error::Gpu`] instead.
     pub fn paint(&mut self, list: &DisplayList, viewport: Size) -> Result<GpuFrame, Error> {
         let (canvas_w, canvas_h) = self.composite(list, viewport)?;
         if canvas_w == 0 || canvas_h == 0 {
@@ -982,7 +1087,7 @@ impl<'window> GpuRenderer<'window> {
             }
         };
         let canvas_texture = &self.canvas.as_ref().expect("canvas created").0;
-        let encoder = self
+        let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("rustium-readback"),
@@ -1023,7 +1128,9 @@ impl<'window> GpuRenderer<'window> {
             .recv_timeout(READBACK_TIMEOUT)
             .map_err(|err| Error::Gpu(format!("readback map callback did not run: {err}")))?
             .map_err(|err| Error::Gpu(format!("mapping the readback buffer: {err}")))?;
-        let data = slice.get_mapped_range();
+        let data = slice
+            .get_mapped_range()
+            .map_err(|err| Error::Gpu(format!("reading the mapped readback: {err}")))?;
         let pixel_count = usize::try_from(u64::from(canvas_w) * u64::from(canvas_h) * 4)
             .expect("canvas pixel bytes fit usize");
         let mut pixels = Vec::with_capacity(pixel_count);
@@ -1049,30 +1156,34 @@ impl<'window> GpuRenderer<'window> {
     /// # Errors
     /// Returns [`Error::Gpu`] when the renderer is headless, the
     /// surface cannot be (re)configured, or a frame cannot be acquired.
+    ///
+    /// # Panics
+    /// Panics only on an internal invariant violation (the canvas must
+    /// exist after `composite` succeeded); surface-driven conditions
+    /// are reported as [`Error::Gpu`] instead.
     pub fn present(
         &mut self,
         host: &dyn WindowHost,
         list: &DisplayList,
         viewport: Size,
     ) -> Result<(), Error> {
-        let Some(surface) = &self.surface else {
-            return Err(Error::Gpu(
-                "present requested from a headless renderer (no window surface)",
-            ));
-        };
-        let blit_pipeline = self.blit_pipeline.as_ref().ok_or_else(|| {
-            Error::Gpu("blit pipeline missing on a windowed renderer (internal error)".to_string())
-        })?;
         let (surface_w, surface_h) = host.inner_size();
         if surface_w == 0 || surface_h == 0 {
             // Minimized window: nothing to present.
             return Ok(());
         }
+        // Configure the surface when needed (borrow of `self.surface`
+        // ends here, before the mutable composite call below).
         let needs_configure = match &self.surface_config {
             Some(config) => config.width != surface_w || config.height != surface_h,
             None => true,
         };
         if needs_configure {
+            let surface = self.surface.as_ref().ok_or_else(|| {
+                Error::Gpu(
+                    "present requested from a headless renderer (no window surface)".to_string(),
+                )
+            })?;
             let capabilities = surface.get_capabilities(&self.adapter);
             let config = wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -1096,19 +1207,38 @@ impl<'window> GpuRenderer<'window> {
             return Ok(());
         }
 
-        let frame = surface
-            .get_current_texture()
-            .map_err(|err| Error::Gpu(format!("acquiring surface texture: {err}")))?;
+        let surface = self.surface.as_ref().ok_or_else(|| {
+            Error::Gpu("present requested from a headless renderer (no window surface)".to_string())
+        })?;
+        // `get_current_texture` reports acquisition outcomes directly
+        // (wgpu 30): proceed on success, skip on transient statuses,
+        // fail loudly on lost/validation errors.
+        let frame = match surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                // Transient: nothing to present this frame.
+                return Ok(());
+            }
+            status => {
+                return Err(Error::Gpu(format!(
+                    "acquiring surface texture: {status:?} (reconfigure the surface and retry)"
+                )));
+            }
+        };
         let frame_view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        let blit_pipeline = self.blit_pipeline.as_ref().ok_or_else(|| {
+            Error::Gpu("blit pipeline missing on a windowed renderer (internal error)".to_string())
+        })?;
         let canvas_view = &self
             .canvas
             .as_ref()
             .map(|(_, view)| view)
             .expect("canvas created by composite");
 
-        let encoder = self
+        let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("rustium-present"),
@@ -1138,13 +1268,14 @@ impl<'window> GpuRenderer<'window> {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
             pass.set_pipeline(blit_pipeline);
             pass.set_bind_group(0, &blit_bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
         self.queue.submit([encoder.finish()]);
-        frame.present();
+        self.queue.present(frame);
         Ok(())
     }
 }
@@ -1185,6 +1316,46 @@ fn rect_instance(
         pad: 0,
     });
     spans.push((top, bottom));
+}
+
+/// Converts a bounded `u32` to `f32`. Every converted value in this
+/// module is canvas-bounded (≤ 65536, far inside f32's exact-integer
+/// range of 2²⁴), so the conversion is exact.
+#[allow(clippy::cast_precision_loss)]
+fn f32_from(value: u32) -> f32 {
+    value as f32
+}
+
+/// Returns the smallest coverage index `c` in `[0, count)` whose
+/// software pixel `(base + c).round()` is non-negative — the first
+/// index the software `blend_pixel` actually paints (it clips pixels
+/// with negative coordinates) — or `None` when the whole run maps
+/// off-screen.
+///
+/// `round(x) ≥ 0 ⟺ x > -0.5` (round-half-away sends -0.5 to -1), so
+/// the threshold index is the smallest integer strictly greater than
+/// `-0.5 - base`. From that index on, the software's per-pixel
+/// `round(base + c)` is affine in `c` — including the half-fraction
+/// case where a run crosses pixel 0 (`round(-2.5 + 3) = 1` while
+/// `round(-2.5) + 3 = 0`), which is exactly why the glyph origin is
+/// *not* simply rounded once. Pinned by unit tests against the
+/// per-pixel formula.
+fn first_painted_index(base: f32, count: u32) -> Option<u32> {
+    let threshold = -0.5 - base; // smallest painted index must be > threshold
+    let index = if threshold < 0.0 {
+        0.0
+    } else {
+        threshold.floor() + 1.0
+    };
+    if index >= f32_from(count) {
+        None
+    } else {
+        // `index` is an exact small non-negative integer (every `base`
+        // is bounded by the canvas, well inside f32's exact range), so
+        // the conversion is exact.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        Some(index as u32)
+    }
 }
 
 /// Serializes instances into the GPU storage-buffer byte layout: 12
@@ -1275,7 +1446,7 @@ mod tests {
     #[test]
     fn bucket_rows_empty_canvas() {
         let (items, offsets) = bucket_rows(&[], 0);
-        assert!(items.is_empty());
+        assert_eq!(items.len(), 0);
         assert_eq!(offsets, [0]);
     }
 
@@ -1314,16 +1485,48 @@ mod tests {
     }
 
     #[test]
-    fn glyph_rounding_is_translation_invariant() {
-        // The GPU path rounds each glyph origin once; the software path
-        // rounds per pixel (`(base_x + column).round()`). These agree
-        // because round-half-away is invariant under integer
-        // translation. Sampled over fractional and half cases.
-        for &base in &[-2.5f32, -1.5, -0.5, 0.0, 0.5, 1.5, 2.5, 3.25, 10.75] {
-            for column in 0u32..8 {
-                let per_pixel = (base + column as f32).round() as i64;
-                let once = base.round() as i64 + i64::from(column);
-                assert_eq!(per_pixel, once, "base {base}, column {column}");
+    fn glyph_instance_mapping_matches_per_pixel_software_rounding() {
+        // The GPU instance maps screen pixel `x0 + (c - c0)` to atlas
+        // column `c` for the indices the software paints. The software
+        // path paints exactly `(base + c).round()` per pixel and clips
+        // negative pixels. These must agree for every sampled base —
+        // including the half-fraction crossing at pixel 0
+        // (`round(-2.5 + 3) = 1` but `round(-2.5) + 3 = 0`), which is
+        // why the origin is not rounded once.
+        for &base in &[
+            -4.5f32, -2.5, -1.5, -0.5, -0.3, 0.0, 0.5, 1.5, 2.5, 3.25, 10.75, 100.5,
+        ] {
+            let count = 8u32;
+            let first = first_painted_index(base, count);
+            match first {
+                None => {
+                    // Every index maps off-screen.
+                    for c in 0..count {
+                        assert!(
+                            (base + f32_from(c)).round() < 0.0,
+                            "base {base}, index {c} painted but run reported off-screen"
+                        );
+                    }
+                }
+                Some(c0) => {
+                    let origin = (base + f32_from(c0)).round() as i64;
+                    // Indices before c0 paint nothing (negative pixels).
+                    for c in 0..c0 {
+                        assert!(
+                            (base + f32_from(c)).round() < 0.0,
+                            "base {base}: index {c} < c0 paints on the software path"
+                        );
+                    }
+                    // Indices from c0 on are affine in the instance.
+                    for c in c0..count {
+                        let software = (base + f32_from(c)).round() as i64;
+                        assert_eq!(
+                            software,
+                            origin + i64::from(c - c0),
+                            "base {base}: index {c} diverges"
+                        );
+                    }
+                }
             }
         }
     }
