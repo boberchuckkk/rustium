@@ -81,9 +81,9 @@ pub struct ParsedFragment {
 
 /// Parses an HTML document from UTF-8 text.
 ///
-/// The scripting flag is disabled (Rustium has no script engine; this
-/// matches a non-scripted browser context, e.g. `<noscript>` contents
-/// parse as markup).
+/// The scripting flag is disabled: the parser always produces a static
+/// tree. Script execution is the shell's concern (Phase 6, ADR-0012);
+/// `<noscript>` contents therefore parse as markup at this stage.
 ///
 /// # Errors
 /// Returns [`Error`] only if parsing fails at the infrastructure level;

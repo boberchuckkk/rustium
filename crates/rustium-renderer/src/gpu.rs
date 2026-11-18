@@ -472,10 +472,10 @@ fn ensure_buffer(
     label: &str,
     generation: &mut u64,
 ) -> wgpu::Buffer {
-    if let Some(buffer) = slot {
-        if *cap >= needed {
-            return buffer.clone();
-        }
+    if let Some(buffer) = slot
+        && *cap >= needed
+    {
+        return buffer.clone();
     }
     let size = needed.max((*cap).saturating_mul(2)).max(MIN_BUFFER_BYTES);
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -904,10 +904,10 @@ impl<'window> GpuRenderer<'window> {
         row_offsets_buffer: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         let generation = self.buffers.generation;
-        if let Some((version, group)) = &self.buffers.bind_group {
-            if *version == generation {
-                return group.clone();
-            }
+        if let Some((version, group)) = &self.buffers.bind_group
+            && *version == generation
+        {
+            return group.clone();
         }
         let (_, canvas_view) = self.canvas.as_ref().expect("canvas ensured");
         let (_, atlas_view) = self.atlas.texture.as_ref().expect("atlas ensured");
@@ -1470,8 +1470,10 @@ mod tests {
         assert_eq!(bytes.len(), 48);
         // Read back natively: field order must match the WGSL struct.
         let u32s: Vec<u32> = bytes
-            .chunks_exact(4)
-            .map(|chunk| u32::from_ne_bytes(chunk.try_into().expect("4 bytes")))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| u32::from_ne_bytes(*chunk))
             .collect();
         let expected_i32s = [-3i32, 7, 10, 20];
         for (index, expected) in expected_i32s.iter().enumerate() {

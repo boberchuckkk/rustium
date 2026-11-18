@@ -1,31 +1,620 @@
-//! `rustium-webapi` — the browser-facing Web API surface.
+//! `rustium-webapi` — the browser-facing Web API surface exposed to
+//! scripts (Phase 6, ADR-0012).
 //!
-//! This crate implements the Web-platform APIs exposed to scripts: the
-//! spec-shaped object model (window, document, nodes, events, and later
-//! fetch, storage, timers, etc.) bridged onto engine crates.
+//! This crate implements a deliberately small, spec-shaped subset:
+//! `window.document`, `document.getElementById`/`createElement`,
+//! element attributes and `textContent`, `appendChild`, and
+//! `addEventListener` with dispatch through the DOM's existing
+//! capture/bubble registry. All script-visible state lives in
+//! [`DomState`] and is reached through `rustium-js`'s safe host bridge;
+//! no engine crate sees a JS engine type.
 //!
-//! **Owns**
-//! - The public-to-scripts API objects and their binding layer on top of
-//!   `rustium-js`, including their observable behavior per specifications.
-//!
-//! **Non-goals**
-//! - Owning the script runtime (that is `rustium-js`).
-//! - Engine internals: this crate orchestrates engine crates from the
-//!   outside, per what specifications require it to expose.
-//!
-//! Phase 0 scaffold: no API objects are defined yet.
+//! Documented limitations (fail loudly where a script asks for more):
+//! no `innerHTML`, no CSSOM, no timers/network, no `removeChild`, script
+//! listeners are bubble-phase only, event objects passed to listeners
+//! carry the type name as a string (no `Event` object surface).
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::fmt;
+use std::rc::Rc;
+
+use rustium_core::{Error, Result};
+use rustium_dom::{Event, EventRegistry, NodeId, NodeKind, Tree};
+use rustium_js::{HostBridge, HostHandle, JsError, JsRuntime, Value};
 
 /// Version of the `rustium-webapi` crate (equal to the workspace version).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// A queued JS callback from a DOM event dispatch. Rust listeners push
+/// these during `EventRegistry::dispatch`; the runtime drains them after
+/// dispatch returns, avoiding re-entrant borrows of the registry.
+#[derive(Debug, Clone)]
+struct PendingCall {
+    key: String,
+    type_name: String,
+}
+
+/// Script-visible DOM state: the tree, its event registry and the
+/// mapping between opaque host-object ids and arena nodes.
+pub struct DomState {
+    /// The document tree scripts manipulate.
+    pub tree: Tree,
+    /// DOM event listeners (Rust closures queuing JS callbacks).
+    pub events: EventRegistry,
+    handles: Vec<NodeId>,
+    by_node: HashMap<NodeId, u64>,
+}
+
+impl fmt::Debug for DomState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DomState")
+            .field("tree", &self.tree)
+            .field("handles", &self.handles.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl DomState {
+    /// Wraps an existing tree (e.g. one produced by the HTML parser).
+    #[must_use]
+    pub fn new(tree: Tree) -> Self {
+        // Handle 0 is reserved for the document/global object; element
+        // handles start at 1 so `Value::HostObject { id: 0 }` cannot be
+        // confused with the document.
+        let document = tree.document();
+        Self {
+            tree,
+            events: EventRegistry::default(),
+            handles: vec![document],
+            by_node: HashMap::from([(document, 0)]),
+        }
+    }
+
+    /// Returns the opaque host id for `node`, allocating one on first use.
+    pub fn handle_of(&mut self, node: NodeId) -> u64 {
+        if let Some(&id) = self.by_node.get(&node) {
+            return id;
+        }
+        let id = self.handles.len() as u64;
+        self.handles.push(node);
+        self.by_node.insert(node, id);
+        id
+    }
+
+    /// Resolves an opaque host id back to an arena node.
+    #[must_use]
+    pub fn node_of(&self, id: u64) -> Option<NodeId> {
+        usize::try_from(id)
+            .ok()
+            .and_then(|index| self.handles.get(index).copied())
+    }
+
+    /// Finds the first element with the given `id` attribute.
+    #[must_use]
+    pub fn element_by_id(&self, wanted: &str) -> Option<NodeId> {
+        self.tree
+            .descendants(self.tree.document())
+            .find(|&node| self.tree.attribute(node, "id") == Some(wanted))
+    }
+}
+
+/// The bridge implementing script-visible DOM methods.
+struct DomBridge {
+    state: Rc<RefCell<DomState>>,
+    pending: Rc<RefCell<Vec<PendingCall>>>,
+    next_key: Cell<u64>,
+    handle: HostHandle,
+}
+
+fn arg_str(args: &[Value], index: usize, name: &str) -> Result<String> {
+    args.get(index)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| Error::Js(format!("{name} requires a string argument")))
+}
+
+impl DomBridge {
+    fn register_listener(&self, target: NodeId, type_name: &str) -> Value {
+        let key = format!(
+            "listener:{:?}:{}:{}",
+            target,
+            type_name,
+            self.next_key.get()
+        );
+        self.next_key.set(self.next_key.get() + 1);
+        let pending = Rc::clone(&self.pending);
+        let queued_key = key.clone();
+        let queued_type = type_name.to_owned();
+        self.state.borrow_mut().events.add_listener(
+            target,
+            type_name,
+            false,
+            Box::new(move |event: &mut Event| {
+                let _ = event;
+                pending.borrow_mut().push(PendingCall {
+                    key: queued_key.clone(),
+                    type_name: queued_type.clone(),
+                });
+            }),
+        );
+        Value::String(key)
+    }
+
+    /// The script-visible method table. Kept in one place so the
+    /// supported surface is reviewable at a glance.
+    #[allow(clippy::too_many_lines)]
+    fn call_impl(&self, target: u64, method: &str, args: &[Value]) -> Result<Value> {
+        // Document (global object, target 0).
+        if target == 0 {
+            match method {
+                "getElementById" => {
+                    let id = arg_str(args, 0, "getElementById")?;
+                    let node = self.state.borrow().element_by_id(&id);
+                    return Ok(match node {
+                        Some(node) => {
+                            let id = self.state.borrow_mut().handle_of(node);
+                            Value::HostObject {
+                                handle: self.handle,
+                                id,
+                            }
+                        }
+                        None => Value::Null,
+                    });
+                }
+                "createElement" => {
+                    let tag = arg_str(args, 0, "createElement")?;
+                    let node = self
+                        .state
+                        .borrow_mut()
+                        .tree
+                        .create_element(&tag, Vec::new());
+                    let id = self.state.borrow_mut().handle_of(node);
+                    return Ok(Value::HostObject {
+                        handle: self.handle,
+                        id,
+                    });
+                }
+                "body" => {
+                    let body = {
+                        let state = self.state.borrow();
+                        let document = state.tree.document();
+                        state.tree.descendants(document).find(|&node| {
+                            state
+                                .tree
+                                .element(node)
+                                .is_some_and(|element| element.local_name == "body")
+                        })
+                    };
+                    return Ok(match body {
+                        Some(node) => {
+                            let id = self.state.borrow_mut().handle_of(node);
+                            Value::HostObject {
+                                handle: self.handle,
+                                id,
+                            }
+                        }
+                        None => Value::Null,
+                    });
+                }
+                "addEventListener" => {
+                    let type_name = arg_str(args, 1, "addEventListener")?;
+                    let document = self.state.borrow().tree.document();
+                    return Ok(self.register_listener(document, &type_name));
+                }
+                _ => return Err(Error::Js(format!("document.{method} is not implemented"))),
+            }
+        }
+
+        // Element methods/properties (target is an opaque node id).
+        let Some(node) = self.state.borrow().node_of(target) else {
+            return Err(Error::Js("stale DOM node handle".to_owned()));
+        };
+        match method {
+            "getAttribute" => {
+                let name = arg_str(args, 0, "getAttribute")?;
+                Ok(self
+                    .state
+                    .borrow()
+                    .tree
+                    .attribute(node, &name)
+                    .map_or(Value::Null, |value| Value::String(value.to_owned())))
+            }
+            "setAttribute" => {
+                let name = arg_str(args, 0, "setAttribute")?;
+                let value = arg_str(args, 1, "setAttribute")?;
+                let mut state = self.state.borrow_mut();
+                if let Some(element) = state.tree.element_mut(node) {
+                    if let Some(attribute) = element.attributes.iter_mut().find(|a| a.name == name)
+                    {
+                        attribute.value = value;
+                    } else {
+                        element.attributes.push(rustium_dom::Attribute {
+                            prefix: None,
+                            name,
+                            value,
+                        });
+                    }
+                }
+                Ok(Value::Undefined)
+            }
+            "appendChild" => {
+                let child = args
+                    .first()
+                    .and_then(Value::as_host_id)
+                    .ok_or_else(|| Error::Js("appendChild needs a DOM node".to_owned()))?;
+                let child = self
+                    .state
+                    .borrow()
+                    .node_of(child)
+                    .ok_or_else(|| Error::Js("stale child node handle".to_owned()))?;
+                self.state.borrow_mut().tree.append(node, child);
+                Ok(args.first().cloned().unwrap_or(Value::Undefined))
+            }
+            "addEventListener" => {
+                let type_name = arg_str(args, 1, "addEventListener")?;
+                Ok(self.register_listener(node, &type_name))
+            }
+            "textContent" => {
+                let text = self.collect_text(node);
+                Ok(Value::String(text))
+            }
+            "setTextContent" => {
+                let text = arg_str(args, 0, "textContent")?;
+                self.state.borrow_mut().tree.set_text_content(node, text);
+                Ok(Value::Undefined)
+            }
+            "id" => Ok(self
+                .state
+                .borrow()
+                .tree
+                .attribute(node, "id")
+                .map_or(Value::Null, |value| Value::String(value.to_owned()))),
+            "setId" => {
+                let id = arg_str(args, 0, "id")?;
+                let mut state = self.state.borrow_mut();
+                if let Some(element) = state.tree.element_mut(node) {
+                    if let Some(attribute) = element.attributes.iter_mut().find(|a| a.name == "id")
+                    {
+                        attribute.value = id;
+                    } else {
+                        element.attributes.push(rustium_dom::Attribute {
+                            prefix: None,
+                            name: "id".to_owned(),
+                            value: id,
+                        });
+                    }
+                }
+                Ok(Value::Undefined)
+            }
+            "tagName" => Ok(self
+                .state
+                .borrow()
+                .tree
+                .element(node)
+                .map_or(Value::Null, |element| {
+                    Value::String(element.local_name.to_uppercase())
+                })),
+            "setTagName" => Err(Error::Js("tagName is read-only".to_owned())),
+            "className" => Ok(self
+                .state
+                .borrow()
+                .tree
+                .attribute(node, "class")
+                .map_or(Value::Null, |value| Value::String(value.to_owned()))),
+            "setClassName" => {
+                let class = arg_str(args, 0, "className")?;
+                let mut state = self.state.borrow_mut();
+                if let Some(element) = state.tree.element_mut(node) {
+                    if let Some(attribute) =
+                        element.attributes.iter_mut().find(|a| a.name == "class")
+                    {
+                        attribute.value = class;
+                    } else {
+                        element.attributes.push(rustium_dom::Attribute {
+                            prefix: None,
+                            name: "class".to_owned(),
+                            value: class,
+                        });
+                    }
+                }
+                Ok(Value::Undefined)
+            }
+            _ => Err(Error::Js(format!("element.{method} is not implemented"))),
+        }
+    }
+
+    fn collect_text(&self, node: NodeId) -> String {
+        let state = self.state.borrow();
+        let mut text = String::new();
+        for descendant in state.tree.descendants(node) {
+            if let NodeKind::Text(value) = state.tree.kind(descendant) {
+                text.push_str(value);
+            }
+        }
+        text
+    }
+}
+
+impl HostBridge for DomBridge {
+    fn call(
+        &self,
+        target: u64,
+        method: &str,
+        args: &[Value],
+    ) -> std::result::Result<Value, JsError> {
+        self.call_impl(target, method, args)
+            .map_err(|err| match err {
+                Error::Js(message) => JsError::new(message),
+                other => JsError::new(other.to_string()),
+            })
+    }
+}
+
+/// A configured script runtime bound to a DOM tree.
+pub struct ScriptRuntime {
+    runtime: JsRuntime,
+    state: Rc<RefCell<DomState>>,
+    /// Strong reference to the bridge: `HostHandle` stores only a
+    /// `Weak`, so this field is what keeps the bridge alive.
+    #[allow(dead_code)]
+    bridge: Rc<RefCell<DomBridge>>,
+    handle: HostHandle,
+    pending: Rc<RefCell<Vec<PendingCall>>>,
+}
+
+impl fmt::Debug for ScriptRuntime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ScriptRuntime")
+    }
+}
+
+/// The host-object surface registered for the document bridge.
+const DOCUMENT_METHODS: &[&str] = &[
+    "getElementById",
+    "createElement",
+    "body",
+    "addEventListener",
+];
+const DOCUMENT_PROPERTIES: &[&str] = &[];
+const ELEMENT_METHODS: &[&str] = &[
+    "getAttribute",
+    "setAttribute",
+    "appendChild",
+    "addEventListener",
+];
+const ELEMENT_PROPERTIES: &[&str] = &["textContent", "id", "tagName", "className"];
+
+impl ScriptRuntime {
+    /// Creates a runtime with `document`, `window.document` and the
+    /// script-visible element surface bound to `state`.
+    ///
+    /// # Errors
+    /// Returns [`Error::Js`] if the host bridge cannot be registered.
+    pub fn new(state: Rc<RefCell<DomState>>) -> Result<Self> {
+        let pending = Rc::new(RefCell::new(Vec::new()));
+        let handle = HostHandle::reserve();
+        let bridge = Rc::new(RefCell::new(DomBridge {
+            state: Rc::clone(&state),
+            pending: Rc::clone(&pending),
+            next_key: Cell::new(0),
+            handle,
+        }));
+        let bridge_dyn: Rc<RefCell<dyn HostBridge>> = bridge.clone();
+        handle.register_at(&bridge_dyn);
+        let mut runtime = JsRuntime::new();
+        runtime.define_host_object("document", handle, DOCUMENT_METHODS, DOCUMENT_PROPERTIES);
+        runtime.define_host_object(
+            "__rustiumElement",
+            handle,
+            ELEMENT_METHODS,
+            ELEMENT_PROPERTIES,
+        );
+        runtime.define_event_registrar(handle);
+        runtime.define_window("window");
+        Ok(Self {
+            runtime,
+            state,
+            bridge,
+            handle,
+            pending,
+        })
+    }
+
+    /// Returns the underlying DOM state.
+    #[must_use]
+    pub const fn state(&self) -> &Rc<RefCell<DomState>> {
+        &self.state
+    }
+
+    /// Executes a script, pumping queued microtasks afterwards.
+    ///
+    /// # Errors
+    /// Returns [`Error::Js`] on a script exception; the message is kept
+    /// verbatim (no silent swallowing).
+    pub fn execute(&mut self, source: &str) -> Result<()> {
+        self.runtime.eval(source).map_err(js_to_error)?;
+        self.runtime.run_jobs().map_err(js_to_error)?;
+        Ok(())
+    }
+
+    /// Dispatches a DOM event on `target` through the existing
+    /// capture/bubble registry, then invokes any queued JS listeners.
+    ///
+    /// Returns whether the default action is still allowed.
+    ///
+    /// # Errors
+    /// Returns [`Error::Js`] if a JS listener throws.
+    pub fn dispatch_event(&mut self, target: NodeId, type_name: &str) -> Result<bool> {
+        let this_value = {
+            let id = self.state.borrow_mut().handle_of(target);
+            Value::HostObject {
+                handle: self.handle,
+                id,
+            }
+        };
+        let mut event = Event::new(type_name);
+        let allowed = {
+            let mut state = self.state.borrow_mut();
+            let tree = state.tree.clone();
+            state.events.dispatch(&tree, target, &mut event)
+        };
+        let calls = std::mem::take(&mut *self.pending.borrow_mut());
+        for call in calls {
+            self.runtime
+                .call_object_method_with_this(
+                    "__rustiumEvents",
+                    &call.key,
+                    &this_value,
+                    &[Value::String(call.type_name)],
+                )
+                .map_err(js_to_error)?;
+        }
+        self.runtime.run_jobs().map_err(js_to_error)?;
+        Ok(allowed)
+    }
+
+    /// Returns the tree after script execution (for the shell pipeline).
+    #[must_use]
+    pub fn tree(&self) -> Tree {
+        self.state.borrow().tree.clone()
+    }
+}
+
+fn js_to_error(error: JsError) -> Error {
+    Error::Js(error.message)
+}
+
+impl Drop for ScriptRuntime {
+    fn drop(&mut self) {
+        self.handle.unregister();
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn document_tree() -> Tree {
+        let mut tree = Tree::new();
+        let html = tree.create_element("html", Vec::new());
+        let body = tree.create_element("body", Vec::new());
+        let target = tree.create_element(
+            "p",
+            vec![rustium_dom::Attribute {
+                name: "id".to_owned(),
+                value: "target".to_owned(),
+                prefix: None,
+            }],
+        );
+        tree.append(tree.document(), html);
+        tree.append(html, body);
+        tree.append(body, target);
+        tree
+    }
+
+    fn runtime() -> ScriptRuntime {
+        let state = Rc::new(RefCell::new(DomState::new(document_tree())));
+        ScriptRuntime::new(state).expect("runtime")
+    }
+
     #[test]
     fn version_matches_rustium_core() {
-        assert_eq!(
-            crate::VERSION,
-            rustium_core::VERSION,
-            "workspace version lockstep"
+        assert_eq!(VERSION, rustium_core::VERSION);
+    }
+
+    #[test]
+    fn get_element_by_id_and_text_content() {
+        let mut runtime = runtime();
+        runtime
+            .execute("document.getElementById('target').textContent = 'Changed by script';")
+            .expect("script");
+        let tree = runtime.tree();
+        let target = tree
+            .descendants(tree.document())
+            .find(|&node| tree.attribute(node, "id") == Some("target"))
+            .expect("target");
+        let text: String = tree
+            .descendants(target)
+            .filter_map(|node| match tree.kind(node) {
+                NodeKind::Text(value) => Some(value.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, "Changed by script");
+    }
+
+    #[test]
+    fn create_element_and_append_child() {
+        let mut runtime = runtime();
+        runtime
+            .execute(
+                "var el = document.createElement('span'); \
+                 el.textContent = 'injected'; \
+                 document.getElementById('target').appendChild(el);",
+            )
+            .expect("script");
+        let tree = runtime.tree();
+        let target = tree
+            .descendants(tree.document())
+            .find(|&node| tree.attribute(node, "id") == Some("target"))
+            .expect("target");
+        assert!(tree.children(target).iter().any(|&child| {
+            tree.element(child)
+                .is_some_and(|element| element.local_name == "span")
+        }));
+    }
+
+    #[test]
+    fn window_aliases_document() {
+        let mut runtime = runtime();
+        runtime
+            .execute("window.document.getElementById('target').setAttribute('class', 'hit');")
+            .expect("script");
+        let tree = runtime.tree();
+        assert!(
+            tree.descendants(tree.document())
+                .any(|node| tree.attribute(node, "class") == Some("hit"))
         );
+    }
+
+    #[test]
+    fn script_event_handler_mutation() {
+        let mut runtime = runtime();
+        runtime
+            .execute(
+                "var hits = 0; \
+                 document.getElementById('target').addEventListener('click', function () { \
+                     hits++; \
+                     this.textContent = 'clicked ' + hits; \
+                 });",
+            )
+            .expect("registration");
+        let target = {
+            let tree = runtime.tree();
+            tree.descendants(tree.document())
+                .find(|&node| tree.attribute(node, "id") == Some("target"))
+                .expect("target")
+        };
+        runtime.dispatch_event(target, "click").expect("dispatch");
+        let value = runtime.runtime.eval("hits").expect("hits");
+        assert_eq!(value, Value::Number(1.0));
+        let text = {
+            let tree = runtime.tree();
+            tree.descendants(target)
+                .filter_map(|node| match tree.kind(node) {
+                    NodeKind::Text(value) => Some(value.clone()),
+                    _ => None,
+                })
+                .collect::<String>()
+        };
+        assert_eq!(text, "clicked 1");
+    }
+
+    #[test]
+    fn unknown_method_fails_loudly() {
+        let mut runtime = runtime();
+        let error = runtime.execute("document.querySelector('x')").unwrap_err();
+        assert_ne!(error.to_string(), "");
     }
 }

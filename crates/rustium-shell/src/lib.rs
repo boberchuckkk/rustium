@@ -19,7 +19,11 @@
 //! document. Incremental updates and scripting come later.
 
 use rustium_core::Result;
+use rustium_dom::{NodeKind, Tree};
 use rustium_layout::{DisplayList, Size};
+use rustium_webapi::{DomState, ScriptRuntime};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// Version of the `rustium-shell` crate (equal to the workspace version).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -64,6 +68,95 @@ pub fn render_page(html: &str, viewport: Size) -> Result<RenderedPage> {
         display_list,
         png,
         parse_errors: parsed.parse_errors,
+        canvas,
+    })
+}
+
+/// The result of rendering one page with script execution enabled.
+#[derive(Debug, Clone)]
+pub struct ScriptedPage {
+    /// The display list after scripts ran (mutated DOM + restyled).
+    pub display_list: DisplayList,
+    /// The painted canvas, encoded as PNG.
+    pub png: Vec<u8>,
+    /// HTML parse errors (recovered from, not fatal).
+    pub parse_errors: Vec<String>,
+    /// Script errors (each inline script's exception, if any). Scripts
+    /// are isolated: a failing script does not stop the page pipeline.
+    pub script_errors: Vec<String>,
+    /// The canvas size in CSS pixels.
+    pub canvas: Size,
+}
+
+/// Collects the source text of every inline `<script>` element in
+/// document order. External scripts (`src=...`) fail loudly when
+/// encountered: the engine has no network stack yet (Phase 7).
+fn inline_scripts(tree: &Tree) -> std::result::Result<Vec<String>, rustium_core::Error> {
+    let mut scripts = Vec::new();
+    for node in tree.descendants(tree.document()) {
+        if tree
+            .element(node)
+            .is_some_and(|element| element.local_name == "script")
+        {
+            if tree.attribute(node, "src").is_some() {
+                return Err(rustium_core::Error::NotImplemented(
+                    "external scripts (script src=...); inline scripts only in Phase 6",
+                ));
+            }
+            let text: String = tree
+                .children(node)
+                .iter()
+                .filter_map(|&child| match tree.kind(child) {
+                    NodeKind::Text(value) => Some(value.as_str()),
+                    _ => None,
+                })
+                .collect();
+            scripts.push(text);
+        }
+    }
+    Ok(scripts)
+}
+
+/// Renders one HTML document through the full pipeline with inline
+/// scripts (Phase 6, ADR-0012): parse → execute scripts → restyle →
+/// layout → paint. Script errors are reported in
+/// [`ScriptedPage::script_errors`], never silently swallowed.
+///
+/// # Errors
+/// Returns [`rustium_core::Error`] for infrastructure failures (parse,
+/// external scripts, PNG encoding).
+pub fn render_page_with_scripts(html: &str, viewport: Size) -> Result<ScriptedPage> {
+    let parsed = rustium_html::parse_document(html)?;
+    let state = Rc::new(RefCell::new(DomState::new(parsed.tree.clone())));
+    let mut runtime = ScriptRuntime::new(Rc::clone(&state))?;
+    let mut script_errors = Vec::new();
+    for source in inline_scripts(&parsed.tree)? {
+        if let Err(error) = runtime.execute(&source) {
+            script_errors.push(error.to_string());
+        }
+    }
+    // The load event fires after all inline scripts, matching the
+    // simplest scriptable-page shape.
+    let document = state.borrow().tree.document();
+    let _ = runtime.dispatch_event(document, "load")?;
+    let tree = runtime.tree();
+    let mut parsed_after = parsed.clone();
+    parsed_after.tree = tree.clone();
+    let stylesheets = rustium_html::stylesheets_from_document(&parsed_after);
+    let style_tree = rustium_style::recalc(&tree, &stylesheets);
+    let display_list = rustium_layout::layout(&tree, &style_tree, viewport);
+    let raster = rustium_renderer::Raster::paint(&display_list, viewport);
+    let png = raster.encode_png()?;
+    #[allow(clippy::cast_precision_loss)]
+    let canvas = Size {
+        width: raster.width() as f32,
+        height: raster.height() as f32,
+    };
+    Ok(ScriptedPage {
+        display_list,
+        png,
+        parse_errors: parsed.parse_errors,
+        script_errors,
         canvas,
     })
 }
@@ -116,5 +209,75 @@ mod tests {
         assert!(page.display_list.items.iter().any(
             |item| matches!(item, rustium_layout::DisplayItem::Text { text, .. } if text == "Hello")
         ));
+    }
+
+    #[test]
+    fn inline_script_mutates_the_display_list() {
+        let page = render_page_with_scripts(
+            "<!DOCTYPE html><html><body><p id=\"target\">before</p>\
+             <script>document.getElementById('target').textContent = 'after script';</script>\
+             </body></html>",
+            Size {
+                width: 200.0,
+                height: 100.0,
+            },
+        )
+        .expect("scripted render");
+        assert!(page.script_errors.is_empty(), "{:?}", page.script_errors);
+        assert!(
+            page.display_list.items.iter().any(
+                |item| matches!(item, rustium_layout::DisplayItem::Text { text, .. }
+                    if text == "after script")
+            ),
+            "script-mutated text must reach the display list"
+        );
+        assert!(page.png.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    #[test]
+    fn inline_script_can_create_and_append_elements() {
+        let page = render_page_with_scripts(
+            "<!DOCTYPE html><html><body><div id=\"host\"></div>\
+             <script>var p = document.createElement('p'); p.textContent = 'injected'; \
+             document.getElementById('host').appendChild(p);</script>\
+             </body></html>",
+            Size {
+                width: 200.0,
+                height: 100.0,
+            },
+        )
+        .expect("scripted render");
+        assert!(page.script_errors.is_empty(), "{:?}", page.script_errors);
+        assert!(page.display_list.items.iter().any(
+            |item| matches!(item, rustium_layout::DisplayItem::Text { text, .. } if text == "injected")
+        ));
+    }
+
+    #[test]
+    fn script_exceptions_are_reported_not_swallowed() {
+        let page = render_page_with_scripts(
+            "<!DOCTYPE html><html><body><p>before</p>\
+             <script>null.field;</script></body></html>",
+            Size {
+                width: 100.0,
+                height: 50.0,
+            },
+        )
+        .expect("scripted render");
+        assert_eq!(page.script_errors.len(), 1);
+        assert_ne!(page.script_errors[0], "");
+    }
+
+    #[test]
+    fn external_scripts_fail_loudly() {
+        let error = render_page_with_scripts(
+            "<!DOCTYPE html><html><body><script src=\"remote.js\"></script></body></html>",
+            Size {
+                width: 100.0,
+                height: 50.0,
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("not implemented"));
     }
 }

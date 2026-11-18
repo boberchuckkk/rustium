@@ -1,8 +1,8 @@
 # ADR-0011: JavaScript Engine Selection Deferred Pending the Unsafe-Policy Decision
 
 Date: 2026-11-17
-Status: Accepted (deferral; supersedes ADR-0003's "SpiderMonkey primary
-candidate" status until the unsafe-policy decision is made)
+Status: Superseded by ADR-0012 (Boa adopted 2026-11-18; engine choice
+made by the project owner)
 
 ## Context
 

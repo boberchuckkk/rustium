@@ -15,6 +15,9 @@ allow = [
     "Zlib",
     "MPL-2.0",
     "CC0-1.0",
+    # Boa 0.22 is `Unlicense OR MIT`; MIT terms are used (ADR-0012),
+    # but allow the dual-license's other option explicitly as well.
+    "Unlicense",
 ]
 confidence-threshold = 0.93
 

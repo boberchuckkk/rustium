@@ -279,11 +279,11 @@ impl ListBuilder<'_> {
         self.bottom = self.bottom.max(outer_bottom);
 
         // Patch the background rect with the measured padding-box size.
-        if let Some(index) = background_index {
-            if let DisplayItem::Rect { rect, .. } = &mut self.items[index] {
-                rect.w = (content_width + padding.left + padding.right).max(0.0);
-                rect.h = (padding.top + content_height + padding.bottom).max(0.0);
-            }
+        if let Some(index) = background_index
+            && let DisplayItem::Rect { rect, .. } = &mut self.items[index]
+        {
+            rect.w = (content_width + padding.left + padding.right).max(0.0);
+            rect.h = (padding.top + content_height + padding.bottom).max(0.0);
         }
 
         outer_bottom

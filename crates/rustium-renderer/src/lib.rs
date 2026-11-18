@@ -62,7 +62,7 @@ impl Raster {
     #[must_use]
     pub fn new(width: u32, height: u32) -> Self {
         let mut pixels = vec![0; usize::try_from(width * height).unwrap_or(0) * 4];
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel[..3].copy_from_slice(&[
                 CANVAS_BACKGROUND.0,
                 CANVAS_BACKGROUND.1,
@@ -328,17 +328,21 @@ mod tests {
         let b = paint("Hi");
         assert_eq!(a, b);
         // Something was drawn (not all background).
-        assert!(a.pixels().chunks_exact(4).any(|p| p[0] == 0));
+        assert!(a.pixels().as_chunks::<4>().0.iter().any(|p| p[0] == 0));
         // Anti-aliasing: some pixel is partially covered, but opaque.
         assert!(
             a.pixels()
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|p| p[0] > 0 && p[0] < 255 && p[3] == 255)
         );
         // Glyphs sit on the baseline: the top rows stay untouched.
         assert!(
             !a.pixels()[..(a.width() as usize) * 8 * 4]
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|p| p[0] == 0)
         );
         // Characters without glyphs paint nothing but still advance the
@@ -349,7 +353,9 @@ mod tests {
         let first_ink = |raster: &Raster| {
             raster
                 .pixels()
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .position(|p| p[0] == 0)
                 .expect("ink exists")
         };

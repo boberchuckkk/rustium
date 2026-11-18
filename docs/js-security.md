@@ -1,0 +1,83 @@
+# JavaScript Boundary Security Review (Phase 6, ADR-0012)
+
+Date: 2026-11-18. Scope: `rustium-js`, `rustium-webapi`, the shell's
+inline-script execution path, and the diagnostic binary's `script` /
+`window` commands. This is the review required by Phase 6's exit
+criteria; it records what is enforced and what is not implemented.
+
+## 1. Threat model
+
+Scripts are **hostile input**. In scope for this phase:
+
+- a script throwing an exception (must not abort the process or other
+  scripts);
+- a script asking for an unsupported API (must fail loudly, not fake
+  success);
+- a script mutating DOM state shared with other scripts on the same
+  page (defined, single-threaded visibility);
+- a script attempting to reach another page's realm or Rust internals.
+
+Out of scope for this phase (documented, not claimed as mitigated):
+side-channel/spectre-class attacks, JIT hardening (the chosen engine
+has no JIT), resource exhaustion from infinite loops (no execution
+budget/timer implemented), cross-origin network access (no network
+stack exists yet), and out-of-process isolation.
+
+## 2. What is enforced
+
+1. **Engine containment.** Only `rustium-js` depends on `boa_engine`.
+   Other crates see engine-neutral `rustium_js::Value` / `JsError`.
+   There is no path for a script to receive a Rust reference: host
+   objects carry opaque `u64` ids resolved by a bridge in Rust.
+2. **Zero unsafe.** Workspace `unsafe_code = "forbid"` is unchanged;
+   no ADR carve-out was granted. Host functions use Boa's safe
+   `from_copy_closure`; the `unsafe` closure variants are not used.
+   Boa's own internals are third-party code, not Rustium code.
+3. **Exception translation.** Script errors become `JsError` /
+   `Error::Js`; `ScriptedPage::script_errors` reports each failing
+   script and the page pipeline continues. No panic path is reachable
+   from a script exception.
+4. **Bridge lifetime.** `HostHandle` stores a `Weak` reference; a dead
+   bridge fails loudly instead of using stale state. Listener
+   callbacks live in a global object holder, so Boa's GC traces them.
+5. **Realm isolation.** One runtime owns one realm and one global
+   object; two runtimes never share script state (unit-tested). There
+   is no `eval` bridge between runtimes.
+6. **Documented surface.** Unsupported methods return an error from
+   the host bridge (`document.querySelector` etc.), so a script
+   cannot silently believe it succeeded.
+
+## 3. Limitations and residual risks
+
+- **No execution budget.** An infinite loop in a script hangs the
+  page: no watchdog or instruction limit is implemented. This is a
+  known gap, not a claim of safety.
+- **No cross-origin policy yet.** There is no origin model wired into
+  script execution; when networking (Phase 7) and multiple documents
+  arrive, a separate runtime per document is the isolation boundary
+  and a more complete origin policy must be written before sharing
+  any object graph.
+- **Bubble-only script listeners.** Capture-phase registration from
+  scripts is not supported; DOM Rust listeners can still use it.
+- **Event object is a string.** Script listeners receive the event
+  type name as their first argument, not an `Event` object with
+  `preventDefault()`; the DOM's `EventRegistry` still processes Rust
+  listeners with full propagation semantics.
+- **All DOM state is single-threaded.** Script callbacks and DOM
+  mutation happen on one thread; the runtime's thread-local bridge
+  registry relies on this (documented in `rustium-js`).
+- **Boa conformance.** The engine is an interpreter with partial ECMAScript
+  coverage; do not derive security assumptions from language features
+  that are not implemented.
+
+## 4. Verification
+
+- `rustium-js`: exception, realm isolation, dead-bridge, host round-trip
+  and listener invocation unit tests.
+- `rustium-webapi`: DOM mutation, create/append, alias, event handler,
+  unknown-method tests.
+- `rustium-shell` and `tests/integration/tests/scripts.rs`: scriptable
+  sample page, event handler mutation, error isolation between
+  scripts, external-script rejection.
+- Workspace gates: `cargo test --workspace`, `cargo clippy --workspace
+  --all-targets -- -D warnings`, `cargo fmt --all --check`.

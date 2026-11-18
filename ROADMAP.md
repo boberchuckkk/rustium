@@ -223,14 +223,24 @@ golden-image (byte-identical) parity; rendering benchmarks recorded.
 - `rustium-webapi`: window/document/element/event core per spec subset;
   event dispatch wired to DOM.
 
-Status: **gate executed, engine choice deferred (ADR-0011,
-2026-11-17)**. The spike passed technically for both candidates (see
-`docs/spikes/2026-11-17-js-engine.md`); Phase 6 implementation starts
-after the project owner decides the unsafe-policy question.
+Exit criteria: met — scriptable sample pages run (inline scripts mutate
+the DOM; `addEventListener` handlers fire through DOM dispatch); JS
+round-trip benchmarks recorded (`docs/baselines/phase6.md`); security
+review documented (`docs/js-security.md`). Engine: Boa 0.22, zero
+`unsafe`, ADR-0012.
 
-Exit criteria: scriptable sample pages run (event handlers, DOM
-manipulation); JS round-trip benchmarks; security review of the JS
-boundary documented.
+- One runtime/realm per page; engine-neutral value bridge; host object
+  registration with safe native functions only.
+- `rustium-webapi`: `window`, `document`, element text/attributes,
+  `appendChild`, `addEventListener` with DOM dispatch wiring.
+- Shell: `render_page_with_scripts` (script → restyle → layout →
+  paint); test browser `script` command; live `window` command runs
+  scripts as well.
+- Tests: 8 `rustium-js`, 6 `rustium-webapi`, 2 integration script tests,
+  4 shell script tests; full workspace suite green.
+- Documented limits: inline scripts only (no `src`/modules), no timers,
+  no network/CSSOM, bubble-only script listeners, no execution budget
+  — see `docs/js-security.md`.
 
 ## Phase 7 — Networking and storage
 

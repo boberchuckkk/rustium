@@ -52,11 +52,13 @@ and a clear API surface. Crates are versioned in lockstep with the workspace.
 | `rustium-storage`     | HTTP cache, cookies, future site storage                                  | scaffold              |
 | `rustium-security`    | Origin model, CSP hooks, sandbox boundaries                               | scaffold             |
 | `rustium-platform`    | OS abstraction: threads, timers, filesystem, windowing traits             | implemented (Phase 5: `WindowHost` window boundary trait; winit implementation behind the `winit` feature — ADR-0010) |
-| `rustium-shell`       | Engine facade: assembly, page lifecycle, frame scheduling                 | implemented (Phase 1: `render_page` static path) |
-| `rustium-test-browser`| Diagnostic binary (not a browser UI)                                      | implemented (minimal) |
-| `rustium-bench`       | Benchmarks: startup, memory, CPU, rendering, resource loading             | implemented (startup + Phase 1/2/4 CPU + Phase 5 GPU) |
+| `rustium-js`          | Script runtime behind an abstraction layer: lifecycle, value bridge, host objects | implemented (Phase 6: Boa 0.22, zero unsafe, ADR-0012) |
+| `rustium-webapi`      | Script-visible window/document/element/event subset over the DOM                | implemented (Phase 6: DOM bridge + event dispatch, ADR-0012) |
+| `rustium-shell`       | Engine facade: assembly, page lifecycle, frame scheduling                 | implemented (Phase 1 static render; Phase 6 inline-script path) |
+| `rustium-test-browser`| Diagnostic binary (not a browser UI)                                      | implemented (render, script, window commands) |
+| `rustium-bench`       | Benchmarks: startup, memory, CPU, rendering, resource loading             | implemented (startup + Phase 1/2/4 CPU + Phase 5 GPU + Phase 6 JS) |
 | `rustium-conformance` | Conformance harness for vendored corpora                                  | implemented (Phase 2: html5lib tree corpus; Phase 3: generated CSS selectors + cascade corpora, regression gates) |
-| `rustium-integration` | Workspace-level integration tests                                         | implemented (Phase 1 golden images) |
+| `rustium-integration` | Workspace-level integration tests                                         | implemented (Phase 1 golden images + Phase 5 GPU parity + Phase 6 scripts) |
 
 A "scaffold" crate is an honest declaration of scope: it compiles, documents
 what it will own and what it must not do, and contains no fake
@@ -242,7 +244,7 @@ template. Current records:
 - ADR-0004 — HTML parsing: own pipeline on top of a candidate parsing
   library (`html5ever`).
 - ADR-0005 — Rendering backend strategy (candidate: `wgpu`, with a
-  software raster path for tests).
+  software raster path for tests). Adopted in ADR-0010.
 - ADR-0006 — Dual licensing `MIT OR Apache-2.0` and dependency license
   compatibility rules.
 - ADR-0007 — Phase 1 text rendering with an embedded monospace bitmap
@@ -253,4 +255,7 @@ template. Current records:
   embedded Go Regular.
 - ADR-0010 — GPU compositor: `wgpu` 30 compute path over the display
   list, `rustium-platform::WindowHost` boundary.
+- ADR-0011 — JS engine selection deferred pending the unsafe-policy
+  decision (superseded by ADR-0012).
+- ADR-0012 — Adopt Boa 0.22 as the Phase 6 JS engine; zero unsafe.
 

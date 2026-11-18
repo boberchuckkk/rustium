@@ -1,7 +1,8 @@
 # ADR-0003: JavaScript Engine Behind an Abstraction Layer
 
 Date: 2026-11-12
-Status: Accepted (primary candidate: SpiderMonkey; adoption gated by the Phase 6 spike)
+Status: Superseded by ADR-0012 (Boa adopted 2026-11-18; the
+SpiderMonkey primary candidate was not adopted after the Phase 6 spike)
 
 ## Context
 

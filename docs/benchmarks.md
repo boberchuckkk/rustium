@@ -15,6 +15,7 @@ See MEMORY.md for the philosophy (measure, don't assume).
 | `benches/memory.rs` | memory            | Phase 1+         | Live/peak allocations per scenario (counting allocator harness) |
 | `benches/cpu.rs`    | cpu               | Phase 1+         | HTML parse, CSS parse, selector matching, cascade, layout, software paint, text primitives, DOM mutation scenarios |
 | `benches/gpu.rs`    | gpu               | Phase 5 (ADR-0010) | `GpuRenderer::paint` frame time (batch + dispatch + readback) over the shared `cpu.rs` corpus |
+| `benches/js.rs`     | js                | Phase 6 (ADR-0012) | JS eval, eval + host function, eval + host object round-trips |
 | `benches/resource_loading.rs` | resource_loading | Phase 7+ | Fetch pipeline latency/throughput against loopback servers |
 
 ## 2. Rules
@@ -49,6 +50,12 @@ the full `GpuRenderer::paint` frame over the same shared corpus as
 `cpu.rs` (corpus moved to `rustium-bench`'s library so both benches
 consume identical inputs). First GPU baseline:
 `docs/baselines/phase5.md`.
+
+## 3d. Phase 6 status
+
+`benches/js.rs` landed with the JS integration (ADR-0012): it measures
+`rustium-js` eval and host round-trips over the Boa 0.22 runtime.
+Baseline: `docs/baselines/phase6.md`.
 
 ## 4. Reporting
 

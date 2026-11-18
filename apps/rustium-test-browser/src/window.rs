@@ -22,7 +22,7 @@ use winit::window::{WindowAttributes, WindowId};
 use rustium_layout::{DisplayList, Size};
 use rustium_platform::{WindowHost, WinitWindow};
 use rustium_renderer::GpuRenderer;
-use rustium_shell::{RenderedPage, render_page};
+use rustium_shell::{ScriptedPage, render_page_with_scripts};
 
 /// Runs the live-window command: loads `input`, opens a window of the
 /// requested CSS-pixel size (DPR treated as 1) and presents the painted
@@ -77,15 +77,19 @@ impl App {
     /// Runs the full render pipeline for `viewport` (the honest cost a
     /// resize pays today; incremental updates come in a later phase).
     fn rerender(&mut self, viewport: Size) {
-        let page = match render_page(&self.html, viewport) {
+        let page = match render_page_with_scripts(&self.html, viewport) {
             Ok(page) => page,
             Err(err) => Self::fail(&format!("rendering: {err}")),
         };
-        let RenderedPage {
+        let ScriptedPage {
             display_list,
             parse_errors,
+            script_errors,
             ..
         } = page;
+        for error in script_errors {
+            eprintln!("script error: {error}");
+        }
         if !self.parse_errors_reported {
             self.parse_errors_reported = true;
             if !parse_errors.is_empty() {

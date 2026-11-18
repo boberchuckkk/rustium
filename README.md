@@ -42,7 +42,7 @@ Key documents:
 
 ## Building and testing
 
-Requirements: a stable Rust toolchain ≥ 1.87 (see `rust-toolchain.toml`).
+Requirements: a stable Rust toolchain ≥ 1.91 (see `rust-toolchain.toml`).
 
 ```sh
 cargo build --workspace            # build everything
@@ -56,29 +56,24 @@ cargo run -p rustium-test-browser -- --version
 
 ## Current status
 
-**Phase 5 — GPU rendering path** (see [ROADMAP.md](ROADMAP.md)):
+**Phase 6 — JavaScript integration** (see [ROADMAP.md](ROADMAP.md)):
 HTML → DOM → CSS subset → style → layout (block + inline line boxes) →
-display list → rendering. Two byte-identical paint paths (ADR-0010):
-
-- **Software raster** to a PNG image:
-
-```sh
-cargo run -p rustium-test-browser -- render page.html out.png 200 150
-```
-
-- **GPU compositor** (`wgpu` compute, byte-identical output) to a live
-  window:
+display list → software raster or GPU compositor. Inline scripts run
+before styling; DOM mutations and event handlers are visible in the
+rendered result (ADR-0012, zero `unsafe`):
 
 ```sh
-cargo run -p rustium-test-browser -- window page.html 320 480
+cargo run -p rustium-test-browser -- script page.html out.png 200 150
 ```
 
-Golden-image and GPU-parity tests pin the rendered output
-deterministically. The implemented subset is deliberately small and
-documented (compound selectors, seven CSS properties, block/inline
-layout, proportional text measurement, character-level bidi groundwork);
-everything outside the subset fails loudly or is skipped and counted,
-never silently faked. See ARCHITECTURE.md §2 for the per-crate status.
+The `render` command stays script-free (static pages) and `window`
+shows a live GPU-presented page with scripts enabled. The supported
+Web API subset (`window`, `document`, elements, events) and all
+limitations are documented in [docs/js-integration.md](docs/js-integration.md)
+and [docs/js-security.md](docs/js-security.md). Golden-image,
+GPU-parity and script-integration tests pin the output deterministically;
+everything outside the implemented subset fails loudly, never silently
+faked. See ARCHITECTURE.md §2 for the per-crate status.
 
 ## License
 

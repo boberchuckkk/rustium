@@ -6,7 +6,7 @@
 //! separate application outside the engine.
 
 use rustium_layout::Size;
-use rustium_shell::render_page;
+use rustium_shell::{render_page, render_page_with_scripts};
 
 mod window;
 
@@ -39,6 +39,25 @@ fn main() {
                 .parse()
                 .unwrap_or_else(|_| exit_with("height must be a number"));
             if let Err(message) = render_to_file(&input, &output, width, height) {
+                exit_with(&message);
+            }
+        }
+        Some("script") => {
+            let (input, output) = match (args.get(1), args.get(2)) {
+                (Some(input), Some(output)) => (input.clone(), output.clone()),
+                _ => usage_exit(),
+            };
+            let width: f32 = args
+                .get(3)
+                .map_or("400", String::as_str)
+                .parse()
+                .unwrap_or_else(|_| exit_with("width must be a number"));
+            let height: f32 = args
+                .get(4)
+                .map_or("300", String::as_str)
+                .parse()
+                .unwrap_or_else(|_| exit_with("height must be a number"));
+            if let Err(message) = render_scripted_to_file(&input, &output, width, height) {
                 exit_with(&message);
             }
         }
@@ -90,11 +109,36 @@ fn render_to_file(input: &str, output: &str, width: f32, height: f32) -> Result<
     Ok(())
 }
 
+/// Loads an HTML file, runs its inline scripts and writes the PNG.
+///
+/// # Errors
+/// Returns the failure message for display.
+fn render_scripted_to_file(
+    input: &str,
+    output: &str,
+    width: f32,
+    height: f32,
+) -> Result<(), String> {
+    let html = std::fs::read_to_string(input).map_err(|err| format!("reading {input}: {err}"))?;
+    let page = render_page_with_scripts(&html, Size { width, height })
+        .map_err(|err| format!("rendering: {err}"))?;
+    std::fs::write(output, &page.png).map_err(|err| format!("writing {output}: {err}"))?;
+    println!(
+        "{} -> {} ({}x{}) via scripts",
+        input, output, page.canvas.width, page.canvas.height
+    );
+    for error in &page.script_errors {
+        println!("  script error: {error}");
+    }
+    Ok(())
+}
+
 fn usage_exit() -> ! {
     println!("usage:");
     println!("  rustium-test-browser info");
     println!("  rustium-test-browser --version");
     println!("  rustium-test-browser render <input.html> <output.png> [width] [height]");
+    println!("  rustium-test-browser script <input.html> <output.png> [width] [height]");
     println!("  rustium-test-browser window <input.html> [width] [height]");
     std::process::exit(2);
 }

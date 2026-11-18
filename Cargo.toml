@@ -26,8 +26,9 @@ members = [
 version = "0.2.0"
 edition = "2024"
 # Declared MSRV (not a toolchain pin; `rust-toolchain.toml` pins `stable`).
-# 1.87 since Phase 5: `wgpu` 30 (ADR-0010) requires rustc >= 1.87.
-rust-version = "1.87"
+# 1.91 since Phase 6: `boa_engine` 0.22 (ADR-0012) declares rust-version
+# 1.91. The declared MSRV never pins or changes the user's toolchain.
+rust-version = "1.91"
 license = "MIT OR Apache-2.0"
 
 # Shared dependency management.
@@ -104,6 +105,12 @@ winit = "0.30"
 # `wgpu` and `winit`; pinning it once keeps the trait ABI-compatible
 # with both. Pure Rust, MIT OR Apache-2.0, no I/O.
 raw-window-handle = "0.6"
+
+# JavaScript engine (ADR-0012, adopted 2026-11-18). `boa_engine` is a pure-Rust
+# ECMAScript engine (Unlicense OR MIT — MIT terms used), actively maintained
+# (0.22.0, 2026-08-28), no network/telemetry surface. Only `rustium-js` may
+# depend on it; no other crate sees a Boa type. MSRV consequence: 1.91.
+boa_engine = { version = "0.22", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

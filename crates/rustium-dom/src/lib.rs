@@ -278,11 +278,11 @@ impl Tree {
         // Merge adjacent text nodes.
         if let NodeKind::Text(text) = &self.nodes[child.index()].kind {
             let text = text.clone();
-            if let Some(last) = self.nodes[parent.index()].children.last().copied() {
-                if let NodeKind::Text(existing) = &mut self.nodes[last.index()].kind {
-                    existing.push_str(&text);
-                    return;
-                }
+            if let Some(last) = self.nodes[parent.index()].children.last().copied()
+                && let NodeKind::Text(existing) = &mut self.nodes[last.index()].kind
+            {
+                existing.push_str(&text);
+                return;
             }
         }
         self.nodes[child.index()].parent = Some(parent);
@@ -292,11 +292,11 @@ impl Tree {
     /// Appends a new text node built from `text` (merging with a trailing
     /// text sibling if present). Convenience for tree construction.
     pub fn append_text(&mut self, parent: NodeId, text: &str) {
-        if let Some(last) = self.nodes[parent.index()].children.last().copied() {
-            if let NodeKind::Text(existing) = &mut self.nodes[last.index()].kind {
-                existing.push_str(text);
-                return;
-            }
+        if let Some(last) = self.nodes[parent.index()].children.last().copied()
+            && let NodeKind::Text(existing) = &mut self.nodes[last.index()].kind
+        {
+            existing.push_str(text);
+            return;
         }
         let id = self.create_text(text);
         self.nodes[id.index()].parent = Some(parent);

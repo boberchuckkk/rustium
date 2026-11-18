@@ -23,7 +23,7 @@ This directory records significant architectural decisions for Rustium.
 |---------|--------------------------------------------------------------|---------|
 | ADR-0001| Rust as the implementation language                          | Accepted |
 | ADR-0002| Modular Cargo workspace with strict crate boundaries         | Accepted |
-| ADR-0003| JavaScript engine behind an abstraction layer                | Accepted (candidate: SpiderMonkey; adoption gated by spike) |
+| ADR-0003| JavaScript engine behind an abstraction layer                | Superseded by ADR-0012 |
 | ADR-0004| HTML parsing via a spec-compliant parsing library            | Accepted (adopted: html5ever 0.40) |
 | ADR-0005| Display-list driven rendering; GPU backend candidate         | Accepted |
 | ADR-0006| Dual licensing `MIT OR Apache-2.0` and dependency policy     | Accepted |
@@ -31,4 +31,5 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0008| Keep the in-crate CSS parser for Phase 3; defer `cssparser`  | Accepted (re-evaluation at value-grammar growth) |
 | ADR-0009| Phase 4 text pipeline: `rustium-text`, `ab_glyph`, embedded Go Regular | Accepted (supersedes ADR-0007's temporary) |
 | ADR-0010| GPU compositor: `wgpu` 30 compute path over the display list | Accepted |
-| ADR-0011| JS engine selection deferred pending the unsafe-policy decision | Accepted (deferral; Phase 6 gated) |
+| ADR-0011| JS engine selection deferred pending the unsafe-policy decision | Superseded by ADR-0012 |
+| ADR-0012| Adopt Boa 0.22 as the Phase 6 JS engine (zero unsafe) | Accepted |

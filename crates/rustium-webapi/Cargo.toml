@@ -8,6 +8,8 @@ license.workspace = true
 
 [dependencies]
 rustium-core = { workspace = true }
+rustium-dom = { workspace = true }
+rustium-js = { workspace = true }
 
 [lints]
 workspace = true

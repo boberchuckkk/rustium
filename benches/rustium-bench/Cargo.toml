@@ -19,6 +19,7 @@ rustium-css = { workspace = true }
 rustium-dom = { workspace = true }
 rustium-html = { workspace = true }
 rustium-layout = { workspace = true }
+rustium-js = { workspace = true }
 rustium-renderer = { workspace = true }
 rustium-shell = { workspace = true }
 rustium-style = { workspace = true }
@@ -34,6 +35,10 @@ harness = false
 
 [[bench]]
 name = "gpu"
+harness = false
+
+[[bench]]
+name = "js"
 harness = false
 
 [lints]

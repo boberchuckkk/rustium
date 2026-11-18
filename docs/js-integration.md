@@ -1,9 +1,9 @@
 # Rustium JavaScript Integration Strategy
 
-Status: strategy document, updated 2026-11-17 after the Phase 6 spike.
-The spike is complete (see `docs/spikes/2026-11-17-js-engine.md`); the
-engine choice is deferred per ADR-0011 pending the project owner's
-unsafe-policy decision. Nothing in this document is implemented yet.
+Status: implementation strategy, updated 2026-11-18 after the Phase 6
+gate. The engine decision is made: **Boa 0.22** (ADR-0012). The spike
+evidence is in `docs/spikes/2026-11-17-js-engine.md`. The subset
+implemented in Phase 6 is described in the final section below.
 
 ## 1. Requirements
 
@@ -97,9 +97,9 @@ Rules:
 
 ## 5. Spike checklist (pre-Phase 6 gate)
 
-Status: **executed 2026-11-17** — see
-`docs/spikes/2026-11-17-js-engine.md` and ADR-0011 for the results and
-the deferred decision.
+Status: **executed** 2026-11-17 — see
+`docs/spikes/2026-11-17-js-engine.md`. The decision is recorded in
+ADR-0012 (Boa adopted).
 
 1. Build `mozjs` on Windows x64, Linux x64, macOS, and a CI Android
    triple; record toolchain requirements.
@@ -108,5 +108,34 @@ the deferred decision.
 3. Benchmark: eval + host-call round-trip latency; GC pause behavior.
 4. License audit: confirm MPL-2.0 file isolation and our allow-list.
 5. Write ADR-0003 revision with the decision and evidence.
+
+## 6. Phase 6 implemented subset (2026-11-18)
+
+ADR-0012 decides on Boa; implementation lives in `rustium-js` (engine
+abstraction, zero `unsafe`, engine-neutral values, host bridge) and
+`rustium-webapi` (DOM-facing API over `rustium-dom`'s tree and event
+registry). The shell runs inline `<script>` elements after parsing,
+before style recalc/layout/paint.
+
+Supported script surface:
+
+- globals `window`, `document`;
+- `document.getElementById(id)`, `document.createElement(tag)`,
+  `document.body`, `document.addEventListener(type, fn)`;
+- element properties `textContent`, `id`, `className`, `tagName`
+  (read-only), methods `getAttribute`, `setAttribute`, `appendChild`,
+  `addEventListener(type, fn)`;
+- DOM dispatch fires registered script listeners with `this === target`
+  and the event type name as the first argument; capture-phase script
+  listeners are not supported yet;
+- the `load` event is dispatched after all inline scripts;
+- exceptions become `Error::Js` / `ScriptedPage::script_errors`, never
+  panics; scripts are isolated one runtime per page.
+
+Not implemented (fail loudly or are documented as absent): external
+scripts (`src`), module scripts, timers, network/fetch, CSSOM,
+`innerHTML`, `removeChild`, form APIs, promise microtasks beyond Boa's
+job queue, cross-realm object sharing, script isolation processes.
+
 
 Only after this checklist may Phase 6 begin (per ROADMAP.md).

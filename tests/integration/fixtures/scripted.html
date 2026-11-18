@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <style>
+      body { color: #202020; }
+      #target { color: #008000; }
+      .hit { color: #c00000; }
+    </style>
+  </head>
+  <body>
+    <p id="target">before</p>
+    <button id="button">press</button>
+    <script>
+      document.getElementById('target').textContent = 'changed by script';
+      document.getElementById('button').addEventListener('click', function () {
+        document.getElementById('target').textContent = 'clicked by script';
+        document.getElementById('target').className = 'hit';
+      });
+    </script>
+  </body>
+</html>

@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 rustium-core = { workspace = true }
+boa_engine = { workspace = true }
 
 [lints]
 workspace = true

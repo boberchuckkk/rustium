@@ -49,6 +49,10 @@ pub enum Error {
     /// software raster (ADR-0010: the caller chooses the backend).
     #[error("GPU error: {0}")]
     Gpu(String),
+    /// A JavaScript runtime or host-bridge failure (Phase 6, ADR-0012).
+    /// Script exceptions are reported here, never silently swallowed.
+    #[error("JavaScript error: {0}")]
+    Js(String),
     /// A filesystem or other I/O failure.
     #[error("I/O error: {0}")]
     Io(String),
