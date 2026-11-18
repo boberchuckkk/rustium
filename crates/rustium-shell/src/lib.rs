@@ -300,6 +300,33 @@ mod tests {
     }
 
     #[test]
+    fn flex_page_reaches_display_list() {
+        let page = render_page(
+            "<!DOCTYPE html><html><head><style>.row{display:flex;justify-content:space-between}</style>\
+             </head><body><div class=\"row\"><div>left</div><div>right</div></div></body></html>",
+            Size {
+                width: 300.0,
+                height: 100.0,
+            },
+        )
+        .expect("flex render");
+        let positions: Vec<(String, f32)> = page
+            .display_list
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                rustium_layout::DisplayItem::Text { text, x, .. } => Some((text.clone(), *x)),
+                rustium_layout::DisplayItem::Rect { .. } => None,
+            })
+            .collect();
+        assert_eq!(positions.len(), 2);
+        assert_eq!(positions[0].0, "left");
+        assert_eq!(positions[1].0, "right");
+        assert!(positions[1].1 > positions[0].1);
+        assert!(page.png.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    #[test]
     fn csp_meta_blocks_inline_script() {
         let page = render_page_with_scripts(
             "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" \

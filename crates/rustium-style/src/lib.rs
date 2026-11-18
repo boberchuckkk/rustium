@@ -48,8 +48,50 @@ pub enum Display {
     /// block child of an inline element forces a block break, the
     /// simplest form of CSS anonymous boxes).
     Inline,
+    /// A flex container: children are laid out along one main axis
+    /// (Phase 9, ADR-0015).
+    Flex,
     /// Element and its subtree are not laid out or painted.
     None,
+}
+
+/// The main axis of a flex container. Reverse directions are not
+/// implemented in the Phase 9 subset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FlexDirection {
+    /// Left to right.
+    #[default]
+    Row,
+    /// Top to bottom.
+    Column,
+}
+
+/// Main-axis free-space distribution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum JustifyContent {
+    /// Items at the start (initial value).
+    #[default]
+    FlexStart,
+    /// Items centered.
+    Center,
+    /// Items at the end.
+    FlexEnd,
+    /// Equal gaps between items (no gap on the outer edges).
+    SpaceBetween,
+}
+
+/// Cross-axis alignment of flex items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AlignItems {
+    /// Fill the container's cross size (initial value).
+    #[default]
+    Stretch,
+    /// Items at the cross-start edge.
+    FlexStart,
+    /// Items centered on the cross axis.
+    Center,
+    /// Items at the cross-end edge.
+    FlexEnd,
 }
 
 /// Margins or paddings in CSS pixels.
@@ -74,6 +116,9 @@ struct DeclaredValues {
     margin: Option<Spacing>,
     padding: Option<Spacing>,
     display: Option<Display>,
+    flex_direction: Option<FlexDirection>,
+    justify_content: Option<JustifyContent>,
+    align_items: Option<AlignItems>,
 }
 
 /// The fully resolved style of one element.
@@ -95,6 +140,12 @@ pub struct ComputedStyle {
     pub padding: Spacing,
     /// Display value. Not inherited; initial: block.
     pub display: Display,
+    /// Flex main axis. Not inherited; initial: row.
+    pub flex_direction: FlexDirection,
+    /// Flex main-axis distribution. Not inherited; initial: flex-start.
+    pub justify_content: JustifyContent,
+    /// Flex cross-axis alignment. Not inherited; initial: stretch.
+    pub align_items: AlignItems,
 }
 
 impl Default for ComputedStyle {
@@ -114,6 +165,9 @@ impl ComputedStyle {
             margin: Spacing::default(),
             padding: Spacing::default(),
             display: Display::Block,
+            flex_direction: FlexDirection::default(),
+            justify_content: JustifyContent::default(),
+            align_items: AlignItems::default(),
         }
     }
 }
@@ -303,9 +357,32 @@ fn apply_declaration(declared: &mut DeclaredValues, declaration: &rustium_css::D
             declared.display = Some(match ident.as_str() {
                 "none" => Display::None,
                 "inline" | "inline-block" => Display::Inline,
+                "flex" => Display::Flex,
                 // Documented simplification: every other display value
                 // the parser accepts behaves as block.
                 _ => Display::Block,
+            });
+        }
+        ("flex-direction", Value::Ident(ident)) => {
+            declared.flex_direction = Some(match ident.as_str() {
+                "column" => FlexDirection::Column,
+                _ => FlexDirection::Row,
+            });
+        }
+        ("justify-content", Value::Ident(ident)) => {
+            declared.justify_content = Some(match ident.as_str() {
+                "center" => JustifyContent::Center,
+                "flex-end" => JustifyContent::FlexEnd,
+                "space-between" => JustifyContent::SpaceBetween,
+                _ => JustifyContent::FlexStart,
+            });
+        }
+        ("align-items", Value::Ident(ident)) => {
+            declared.align_items = Some(match ident.as_str() {
+                "flex-start" => AlignItems::FlexStart,
+                "center" => AlignItems::Center,
+                "flex-end" => AlignItems::FlexEnd,
+                _ => AlignItems::Stretch,
             });
         }
         _ => {} // Unknown properties are ignored.
@@ -482,6 +559,9 @@ fn resolve(declared: DeclaredValues, parent: &ComputedStyle) -> ComputedStyle {
         margin: declared.margin.unwrap_or_default(),
         padding: declared.padding.unwrap_or_default(),
         display: declared.display.unwrap_or_default(),
+        flex_direction: declared.flex_direction.unwrap_or_default(),
+        justify_content: declared.justify_content.unwrap_or_default(),
+        align_items: declared.align_items.unwrap_or_default(),
     }
 }
 
@@ -814,6 +894,30 @@ mod tests {
         assert_eq!(styles.get(span).font_size, 24.0);
         // Backgrounds do not inherit.
         assert_eq!(styles.get(p).background_color, Color::TRANSPARENT);
+    }
+
+    #[test]
+    fn flex_properties_are_resolved() {
+        let mut tree = Tree::new();
+        let node = tree.create_element(
+            "div",
+            vec![rustium_dom::Attribute {
+                prefix: None,
+                name: "class".to_owned(),
+                value: "f".to_owned(),
+            }],
+        );
+        tree.append(tree.document(), node);
+        let sheets = vec![parse_css(
+            ".f { display: flex; flex-direction: column; \
+             justify-content: space-between; align-items: center; }",
+        )];
+        let styles = recalc(&tree, &sheets);
+        let style = styles.get(node);
+        assert_eq!(style.display, Display::Flex);
+        assert_eq!(style.flex_direction, FlexDirection::Column);
+        assert_eq!(style.justify_content, JustifyContent::SpaceBetween);
+        assert_eq!(style.align_items, AlignItems::Center);
     }
 
     #[test]

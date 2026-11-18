@@ -300,7 +300,13 @@ against the implementation and recorded in the same baseline (one item
 
 ## Phase 9+ — Web platform breadth
 
-- Additional layout models (flex, grid), images/media, forms, scrolling
+Status (2026-11-18, ADR-0015): **first slice done — flex layout**;
+the other bullets below remain future work.
+
+- [done] Flex layout subset: `display: flex`, row/column,
+  `justify-content`, `align-items`; exact geometry tests and a
+  layout benchmark (`docs/baselines/phase9.md`).
+- Additional layout models (grid), images/media, forms, scrolling
   and hit-testing, accessibility tree groundwork.
 - Web API breadth per usage priority; WebAssembly execution via the
   `rustium-js` abstraction boundary.

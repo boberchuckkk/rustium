@@ -294,6 +294,7 @@ fn check_assertion(style: &ComputedStyle, assertion: &StyleAssertion) -> Result<
             Display::Block => "block",
             Display::Inline => "inline",
             Display::None => "none",
+            Display::Flex => "flex",
         }
         .to_string(),
         "font-size" => format!("{}", style.font_size),

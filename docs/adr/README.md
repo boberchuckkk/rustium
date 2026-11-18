@@ -35,3 +35,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0012| Adopt Boa 0.22 as the Phase 6 JS engine (zero unsafe) | Accepted |
 | ADR-0013| Network stack: hyper + rustls, fetch PEP, cache hooks | Accepted |
 | ADR-0014| Phase 8 security boundaries, CSP subset, fuzzing strategy | Accepted |
+| ADR-0015| Phase 9 flex layout subset                               | Accepted |

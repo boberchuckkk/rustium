@@ -96,6 +96,38 @@ fn bench_stages(c: &mut Criterion) {
 
 /// Fragment parsing (`innerHTML`-style): the Phase 2 fragment API over
 /// HTML, SVG and `MathML` contexts.
+fn bench_flex_layout(c: &mut Criterion) {
+    let html = "<!DOCTYPE html><html><head><style>\
+        .row { display: flex; justify-content: space-between; align-items: center; }\
+        </style></head><body><div class=\"row\">\
+        <div>one</div><div>two</div><div>three</div><div>four</div>\
+        </div></body></html>";
+    let parsed = rustium_html::parse_document(html).expect("parse");
+    let sheets = rustium_html::stylesheets_from_document(&parsed);
+    let styles = rustium_style::recalc(&parsed.tree, &sheets);
+    c.bench_function("cpu/layout/flex/4_items", |b| {
+        b.iter(|| {
+            let list =
+                rustium_layout::layout(black_box(&parsed.tree), black_box(&styles), VIEWPORT);
+            black_box(list.items.len());
+        });
+    });
+
+    // Same document without `display: flex`: an apples-to-apples
+    // baseline for the new formatting context.
+    let block_html = html.replace("display: flex;", "display: block;");
+    let block = rustium_html::parse_document(&block_html).expect("parse block");
+    let block_sheets = rustium_html::stylesheets_from_document(&block);
+    let block_styles = rustium_style::recalc(&block.tree, &block_sheets);
+    c.bench_function("cpu/layout/block/4_items", |b| {
+        b.iter(|| {
+            let list =
+                rustium_layout::layout(black_box(&block.tree), black_box(&block_styles), VIEWPORT);
+            black_box(list.items.len());
+        });
+    });
+}
+
 fn bench_fragments(c: &mut Criterion) {
     let html_input = "<p>One</p><div class=\"c\"><span>two</span> tail</div><!-- c -->text";
     let svg_input = "<g><rect x=\"1\" y=\"2\" width=\"3\" height=\"4\"/><title>t</title></g>";
@@ -227,6 +259,7 @@ criterion_group!(
     benches,
     bench_full_pipeline,
     bench_stages,
+    bench_flex_layout,
     bench_text,
     bench_fragments,
     bench_mutation_reparse

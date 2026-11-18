@@ -34,7 +34,10 @@ The root element inherits from the initial style, not from nothing:
 | `font-size` | yes | 16 px | computed = used | Absolute `px` and bare `0` only; relative units (`em`, `%`, keywords) arrive with text/layout phases — they are the first computed/used divergence candidates. |
 | `margin` | no | 0 all sides | computed = used | Shorthand resolves at parse time to per-side values (1–4-value syntax; percentages auto-relative units later). |
 | `padding` | no | 0 all sides | computed = used | Same shorthand handling as `margin`. |
-| `display` | no | block | computed = used | `block`, `inline`, `inline-block` (maps to inline — a documented simplification) and `none` are implemented; other values are rejected at parse time. Inline boxes participate in inline layout (Phase 4): inline backgrounds/paddings/margins are ignored and a block child inside inline forces a block break (see `docs/text.md`). |
+| `display` | no | block | computed = used | `block`, `inline`, `inline-block` (maps to inline — a documented simplification), `flex` (Phase 9, ADR-0015) and `none` are implemented; other values are rejected at parse time. Inline boxes participate in inline layout (Phase 4): inline backgrounds/paddings/margins are ignored and a block child inside inline forces a block break (see `docs/text.md`). |
+| `flex-direction` | no | row | computed = used | `row`, `column` only; `*-reverse` falls back to the initial value (documented). Applies to `display: flex` containers. |
+| `justify-content` | no | flex-start | computed = used | `flex-start`, `center`, `flex-end`, `space-between` on the main axis; other values fall back to the initial value. No effect in column containers yet (auto height means no free main space). |
+| `align-items` | no | stretch | computed = used | `stretch`, `flex-start`, `center`, `flex-end` on the cross axis; `stretch` stretches item background rectangles only (text stays at its natural position — documented limitation). |
 
 ## Cascade semantics actually implemented
 

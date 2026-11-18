@@ -49,7 +49,7 @@
 
 pub use rustium_css::Color;
 use rustium_dom::{NodeId, NodeKind, Tree};
-use rustium_style::{ComputedStyle, Display, StyleTree};
+use rustium_style::{AlignItems, ComputedStyle, Display, FlexDirection, JustifyContent, StyleTree};
 use rustium_text::{LineMetrics, advance, measure, metrics, resolve_visual};
 
 /// Version of the `rustium-layout` crate (equal to the workspace version).
@@ -253,25 +253,30 @@ impl ListBuilder<'_> {
             None
         };
 
-        // Flatten the children into inline pieces in document order,
-        // flushing the accumulated inline run whenever a block child
-        // appears (the block child is laid out in place between the two
-        // anonymous paragraphs).
-        let pieces = self.collect_inline(node, &style);
-        let mut y_cursor = content_y;
-        let mut run: Vec<WordToken> = Vec::new();
-        for piece in pieces {
-            match piece {
-                InlinePiece::Word(word) => run.push(word),
-                InlinePiece::Block(child) => {
-                    y_cursor =
-                        self.emit_paragraph(&run, content_x, y_cursor, content_width, &style);
-                    run.clear();
-                    y_cursor = self.layout_block(child, x, y_cursor, content_width);
+        let y_cursor = if style.display == Display::Flex {
+            // Flex formatting context (ADR-0015): children are laid
+            // out along one main axis with distributed free space.
+            self.layout_flex(node, content_x, content_y, content_width, &style)
+        } else {
+            // Flatten the children into inline pieces in document
+            // order, flushing the accumulated inline run whenever a
+            // block child appears (anonymous block simplification).
+            let pieces = self.collect_inline(node, &style);
+            let mut cursor = content_y;
+            let mut run: Vec<WordToken> = Vec::new();
+            for piece in pieces {
+                match piece {
+                    InlinePiece::Word(word) => run.push(word),
+                    InlinePiece::Block(child) => {
+                        cursor =
+                            self.emit_paragraph(&run, content_x, cursor, content_width, &style);
+                        run.clear();
+                        cursor = self.layout_block(child, x, cursor, content_width);
+                    }
                 }
             }
-        }
-        y_cursor = self.emit_paragraph(&run, content_x, y_cursor, content_width, &style);
+            self.emit_paragraph(&run, content_x, cursor, content_width, &style)
+        };
 
         // Content box height.
         let content_height = (y_cursor - content_y).max(0.0);
@@ -287,6 +292,136 @@ impl ListBuilder<'_> {
         }
 
         outer_bottom
+    }
+
+    /// Measures one flex item using real font metrics. Background
+    /// rectangles are ignored for intrinsic width because this engine
+    /// sizes them from the available width, not from content.
+    fn measure_intrinsic(&self, node: NodeId, avail_width: f32) -> Size {
+        let mut scratch = ListBuilder {
+            tree: self.tree,
+            styles: self.styles,
+            items: Vec::new(),
+            bottom: 0.0,
+        };
+        scratch.layout_block(node, 0.0, 0.0, avail_width);
+        let mut width = 0.0_f32;
+        let mut height = 0.0_f32;
+        for item in &scratch.items {
+            match item {
+                DisplayItem::Rect { rect, .. } => {
+                    if rect.w < avail_width - 1.0 {
+                        width = width.max(rect.x + rect.w);
+                    }
+                    height = height.max(rect.y + rect.h);
+                }
+                DisplayItem::Text {
+                    x,
+                    y,
+                    text,
+                    font_size,
+                    ..
+                } => {
+                    width = width.max(x + measure(text, *font_size));
+                    height = height.max(y + metrics(*font_size).line_height());
+                }
+            }
+        }
+        Size { width, height }
+    }
+
+    /// Single-line flex layout (ADR-0015). Items are emitted with
+    /// `layout_block`, so paint ordering and text rendering stay
+    /// identical to the block path.
+    #[allow(clippy::too_many_lines)]
+    fn layout_flex(
+        &mut self,
+        node: NodeId,
+        content_x: f32,
+        content_y: f32,
+        content_width: f32,
+        style: &ComputedStyle,
+    ) -> f32 {
+        let items: Vec<NodeId> = self
+            .tree
+            .children(node)
+            .iter()
+            .copied()
+            .filter(|&child| {
+                self.tree.is_element(child) && self.style(child).display != Display::None
+            })
+            .collect();
+        let column = style.flex_direction == FlexDirection::Column;
+        let unbounded_width = 1_000_000.0;
+        let measured: Vec<(NodeId, Size)> = items
+            .iter()
+            .map(|&child| {
+                let size = if column {
+                    self.measure_intrinsic(child, content_width)
+                } else {
+                    self.measure_intrinsic(child, unbounded_width)
+                };
+                (child, size)
+            })
+            .collect();
+        let main_total: f32 = measured
+            .iter()
+            .map(|(_, size)| if column { size.height } else { size.width })
+            .sum();
+        // A column container has auto height, so it has no free main
+        // space to distribute; justify-content is a no-op there.
+        let container_main = if column { main_total } else { content_width };
+        let free = (container_main - main_total).max(0.0);
+        let gap = if style.justify_content == JustifyContent::SpaceBetween && measured.len() > 1 {
+            free / (measured.len() - 1) as f32
+        } else {
+            0.0
+        };
+        let mut cursor = match style.justify_content {
+            JustifyContent::Center => free / 2.0,
+            JustifyContent::FlexEnd => free,
+            JustifyContent::FlexStart | JustifyContent::SpaceBetween => 0.0,
+        };
+        let cross_max = measured
+            .iter()
+            .map(|(_, size)| if column { size.width } else { size.height })
+            .fold(0.0_f32, f32::max);
+
+        for (child, size) in measured {
+            let cross = if column { size.width } else { size.height };
+            let cross_offset = match style.align_items {
+                AlignItems::Stretch | AlignItems::FlexStart => 0.0,
+                AlignItems::Center => (cross_max - cross) / 2.0,
+                AlignItems::FlexEnd => cross_max - cross,
+            };
+            let margin = self.style(child).margin;
+            let (item_x, item_y, item_width) = if column {
+                (content_x + cross_offset, content_y + cursor, content_width)
+            } else {
+                (content_x + cursor, content_y + cross_offset, size.width)
+            };
+            let first_item = self.items.len();
+            self.layout_block(
+                child,
+                item_x - margin.left,
+                item_y - margin.top,
+                item_width + margin.left + margin.right,
+            );
+            if style.align_items == AlignItems::Stretch {
+                for item in &mut self.items[first_item..] {
+                    if let DisplayItem::Rect { rect, .. } = item {
+                        rect.h = cross_max;
+                        break;
+                    }
+                }
+            }
+            cursor += if column { size.height } else { size.width } + gap;
+        }
+        if column {
+            content_y + cursor
+        } else {
+            content_y + cross_max
+        }
     }
 
     /// Flattens `node`'s children into inline pieces in document order:
@@ -325,7 +460,9 @@ impl ListBuilder<'_> {
                         Display::Inline => {
                             self.collect_inline_children(child, child_style, pieces, pending_space);
                         }
-                        Display::Block => pieces.push(InlinePiece::Block(child)),
+                        Display::Block | Display::Flex => {
+                            pieces.push(InlinePiece::Block(child));
+                        }
                     }
                 }
                 _ => {} // comments, doctypes, PIs contribute nothing
@@ -533,6 +670,85 @@ mod tests {
                 DisplayItem::Rect { .. } => None,
             })
             .collect()
+    }
+
+    fn text_positions(dl: &DisplayList) -> Vec<(String, f32, f32)> {
+        dl.items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Text { x, y, text, .. } => Some((text.clone(), *x, *y)),
+                DisplayItem::Rect { .. } => None,
+            })
+            .collect()
+    }
+
+    fn flex_html(css: &str) -> String {
+        format!(
+            "<!DOCTYPE html><html><head><style>.row {{ display: flex; {css} }} \
+             .row > div {{ color: black; }}</style></head><body>\
+             <div class=\"row\"><div>AAA</div><div>BB</div><div>C</div></div>\
+             </body></html>"
+        )
+    }
+
+    #[test]
+    fn flex_row_places_items_in_document_order() {
+        let dl = render(
+            &flex_html("justify-content: flex-start; align-items: flex-start;"),
+            (300.0, 100.0),
+        );
+        let positions = text_positions(&dl);
+        assert_eq!(positions.len(), 3);
+        assert!(
+            positions[0].1 < positions[1].1,
+            "AAA before BB on the main axis"
+        );
+        assert!(
+            positions[1].1 < positions[2].1,
+            "BB before C on the main axis"
+        );
+        assert_eq!(
+            positions[0].2, positions[1].2,
+            "flex-start shares the cross-start edge"
+        );
+    }
+
+    #[test]
+    fn flex_row_space_between_spreads_items() {
+        let start = render(&flex_html("justify-content: flex-start;"), (400.0, 100.0));
+        let between = render(
+            &flex_html("justify-content: space-between;"),
+            (400.0, 100.0),
+        );
+        let start_positions = text_positions(&start);
+        let between_positions = text_positions(&between);
+        assert_eq!(start_positions[0].1, between_positions[0].1);
+        assert!(between_positions[2].1 > start_positions[2].1);
+    }
+
+    #[test]
+    fn flex_row_center_shifts_items_right() {
+        let start = render(&flex_html("justify-content: flex-start;"), (400.0, 100.0));
+        let center = render(&flex_html("justify-content: center;"), (400.0, 100.0));
+        assert!(text_positions(&center)[0].1 > text_positions(&start)[0].1);
+    }
+
+    #[test]
+    fn flex_column_stacks_items_and_aligns_cross_axis() {
+        let html = "<!DOCTYPE html><html><head><style>\
+            .col { display: flex; flex-direction: column; align-items: flex-end; }\
+            </style></head><body><div class=\"col\">\
+            <div>AAA</div><div>B</div></div></body></html>";
+        let dl = render(html, (300.0, 200.0));
+        let positions = text_positions(&dl);
+        assert_eq!(positions.len(), 2);
+        assert!(
+            positions[0].2 < positions[1].2,
+            "column uses the vertical main axis"
+        );
+        // flex-end aligns the shorter item's right edge with the wider
+        // item's right edge: its x is greater.
+        assert!(positions[1].1 > positions[0].1);
     }
 
     fn rects(dl: &DisplayList) -> Vec<(Rect, Color)> {

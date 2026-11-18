@@ -58,14 +58,13 @@ cargo run -p rustium-test-browser -- fetch https://example.com/ out.bin
 
 ## Current status
 
-**Phase 8 — Security hardening** (see [ROADMAP.md](ROADMAP.md)):
-all implemented boundaries (fetch, DOM writes, inline scripts) consult
-one origin/CSP policy from `rustium-security`; unknown CSP expressions
-deny. A threat model is in [docs/threat-model.md](docs/threat-model.md),
-the security checklist audit and deterministic fuzz results in
-`docs/baselines/phase8.md`. The engine still has no process sandbox,
-execution budget or response-header CSP — documented limits, not
-implied guarantees.
+**Phase 9+ — Web platform breadth** (see [ROADMAP.md](ROADMAP.md)):
+first slice — **flex layout** (ADR-0015) over the existing block/inline
+engine: `display: flex`, `flex-direction`, `justify-content`,
+`align-items`, with a documented subset and exact geometry tests
+(`docs/baselines/phase9.md`). Security boundaries, CSP, inline scripts
+and the explicit fetcher from Phases 6–8 remain in place. Grid, images,
+forms, WebAssembly, extensions and Android are still future work.
 
 **Engine pipeline:** HTML → DOM → CSS subset → style → layout → display
 list → software raster or GPU compositor, with inline scripts before

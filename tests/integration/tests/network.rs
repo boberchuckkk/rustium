@@ -39,7 +39,7 @@ impl Loopback {
                         let mut buffer = [0u8; 4096];
                         let _ = stream.read(&mut buffer);
                         let response = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{}\r\n\r\n{}",
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{}\r\nConnection: close\r\n\r\n{}",
                             body.len(),
                             cache_control,
                             body
