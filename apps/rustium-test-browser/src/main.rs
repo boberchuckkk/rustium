@@ -18,10 +18,13 @@ fn main() {
             println!("{} {}", env!("CARGO_PKG_NAME"), info.version);
         }
         Some("info") => {
-            println!("{} — Phase 1 pipeline", rustium_shell::engine_info());
+            println!("{} — Phase 7 pipeline", rustium_shell::engine_info());
             println!();
-            println!("Pipeline: HTML -> DOM -> CSS -> style -> layout -> display list -> paint.");
-            println!("No real browser UI is planned for this crate.");
+            println!("Pipeline: HTML -> DOM -> CSS -> style -> layout -> display list ->");
+            println!(
+                "paint (software raster / GPU compositor), with inline JS and explicit fetch."
+            );
+            println!("This is a diagnostic binary; no browser UI is planned for this crate.");
         }
         Some("render") => {
             let (input, output) = match (args.get(1), args.get(2)) {
