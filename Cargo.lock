@@ -2619,6 +2619,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustium-fuzz"
+version = "0.2.0"
+dependencies = [
+ "rustium-html",
+ "rustium-network",
+ "rustium-security",
+ "rustium-storage",
+]
+
+[[package]]
 name = "rustium-html"
 version = "0.2.0"
 dependencies = [
@@ -2680,7 +2690,6 @@ dependencies = [
  "rustium-core",
  "rustium-security",
  "tokio",
- "url",
 ]
 
 [[package]]
@@ -2710,6 +2719,7 @@ name = "rustium-security"
 version = "0.2.0"
 dependencies = [
  "rustium-core",
+ "url",
 ]
 
 [[package]]
@@ -2722,6 +2732,7 @@ dependencies = [
  "rustium-html",
  "rustium-layout",
  "rustium-renderer",
+ "rustium-security",
  "rustium-style",
  "rustium-webapi",
 ]
@@ -2774,6 +2785,7 @@ dependencies = [
  "rustium-core",
  "rustium-dom",
  "rustium-js",
+ "rustium-security",
 ]
 
 [[package]]

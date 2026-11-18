@@ -14,6 +14,7 @@ rustium-html = { workspace = true }
 rustium-layout = { workspace = true }
 rustium-renderer = { workspace = true }
 rustium-style = { workspace = true }
+rustium-security = { workspace = true }
 rustium-webapi = { workspace = true }
 
 [lints]

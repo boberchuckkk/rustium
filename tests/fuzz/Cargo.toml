@@ -1,0 +1,17 @@
+[package]
+name = "rustium-fuzz"
+description = "Deterministic fuzz harnesses for the parser and network-owned code (stable toolchain)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+rustium-html = { workspace = true }
+rustium-network = { workspace = true }
+rustium-security = { workspace = true }
+rustium-storage = { workspace = true }
+
+[lints]
+workspace = true

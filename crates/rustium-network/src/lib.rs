@@ -227,18 +227,11 @@ impl Fetcher {
 
     /// Resolves and policy-checks a URL before any network operation.
     fn check_url(&self, url: &str) -> Result<(String, Origin), FetchError> {
-        let parsed =
-            url::Url::parse(url).map_err(|error| FetchError::InvalidUrl(error.to_string()))?;
-        let host = parsed
-            .host_str()
-            .ok_or_else(|| FetchError::InvalidUrl("missing host".to_owned()))?;
-        let port = parsed
-            .port_or_known_default()
-            .ok_or_else(|| FetchError::InvalidUrl("missing port".to_owned()))?;
-        let origin = Origin::new(parsed.scheme(), host, port)
+        // One shared origin parser for every boundary (ADR-0014).
+        let origin = Origin::parse(url)
             .map_err(|error: PolicyError| FetchError::InvalidUrl(error.to_string()))?;
         match self.policy.check(&origin) {
-            FetchDecision::Allow => Ok((parsed.to_string(), origin)),
+            FetchDecision::Allow => Ok((url.to_owned(), origin)),
             FetchDecision::Deny(reason) => Err(FetchError::Denied(reason)),
         }
     }

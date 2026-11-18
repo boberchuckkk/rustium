@@ -22,6 +22,7 @@ use std::rc::Rc;
 use rustium_core::{Error, Result};
 use rustium_dom::{Event, EventRegistry, NodeId, NodeKind, Tree};
 use rustium_js::{HostBridge, HostHandle, JsError, JsRuntime, Value};
+use rustium_security::{CspDirective, CspPolicy, FetchDecision, FetchPolicy, Origin};
 
 /// Version of the `rustium-webapi` crate (equal to the workspace version).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -105,6 +106,7 @@ struct DomBridge {
     pending: Rc<RefCell<Vec<PendingCall>>>,
     next_key: Cell<u64>,
     handle: HostHandle,
+    policy: DomPolicy,
 }
 
 fn arg_str(args: &[Value], index: usize, name: &str) -> Result<String> {
@@ -223,6 +225,13 @@ impl DomBridge {
             "setAttribute" => {
                 let name = arg_str(args, 0, "setAttribute")?;
                 let value = arg_str(args, 1, "setAttribute")?;
+                // DOM boundary PEP: URL-bearing attributes cannot
+                // smuggle a forbidden origin past CSP/site policy.
+                if (name == "src" || name == "href") && !self.policy.allows_url(&value) {
+                    return Err(Error::Js(format!(
+                        "setAttribute({name}) blocked by document policy"
+                    )));
+                }
                 let mut state = self.state.borrow_mut();
                 if let Some(element) = state.tree.element_mut(node) {
                     if let Some(attribute) = element.attributes.iter_mut().find(|a| a.name == name)
@@ -351,7 +360,44 @@ impl HostBridge for DomBridge {
     }
 }
 
-/// A configured script runtime bound to a DOM tree.
+/// The policy enforced at the DOM/script boundary.
+#[derive(Debug, Clone)]
+pub struct DomPolicy {
+    /// The document's origin (used for `'self'` comparisons).
+    pub document: Origin,
+    /// CSP directives parsed from the document.
+    pub csp: CspPolicy,
+    /// Whether third-party origins are blocked.
+    pub block_third_party: bool,
+}
+
+impl DomPolicy {
+    /// Checks a URL-bearing attribute value before it is written into
+    /// the DOM. Both CSP and the site-isolation rule are consulted;
+    /// relative URLs (no own origin) are allowed.
+    fn allows_url(&self, value: &str) -> bool {
+        let Ok(target) = Origin::parse(value) else {
+            return true;
+        };
+        if !self
+            .csp
+            .allows(CspDirective::Connect, &self.document, Some(&target))
+        {
+            return false;
+        }
+        if self.block_third_party
+            && !matches!(
+                FetchPolicy::new(Some(self.document.clone()), true).check(&target),
+                FetchDecision::Allow
+            )
+        {
+            return false;
+        }
+        true
+    }
+}
+
+/// A script runtime bound to a DOM tree with a document policy.
 pub struct ScriptRuntime {
     runtime: JsRuntime,
     state: Rc<RefCell<DomState>>,
@@ -391,7 +437,34 @@ impl ScriptRuntime {
     ///
     /// # Errors
     /// Returns [`Error::Js`] if the host bridge cannot be registered.
+    /// Creates a runtime with a permissive diagnostic policy (no CSP,
+    /// no site restriction). Library callers that need enforcement must
+    /// use [`Self::with_policy`].
+    ///
+    /// # Errors
+    /// Returns [`Error::Js`] if the host bridge cannot be registered.
+    ///
+    /// # Panics
+    /// Panics only if the hard-coded diagnostic origin is invalid (it
+    /// is a static literal and cannot be).
     pub fn new(state: Rc<RefCell<DomState>>) -> Result<Self> {
+        let document = Origin::parse("http://localhost").expect("valid diagnostic origin");
+        Self::with_policy(
+            state,
+            DomPolicy {
+                document,
+                csp: CspPolicy::default(),
+                block_third_party: false,
+            },
+        )
+    }
+
+    /// Creates a runtime whose DOM/script/fetch boundaries enforce
+    /// `policy`.
+    ///
+    /// # Errors
+    /// Returns [`Error::Js`] if the host bridge cannot be registered.
+    pub fn with_policy(state: Rc<RefCell<DomState>>, policy: DomPolicy) -> Result<Self> {
         let pending = Rc::new(RefCell::new(Vec::new()));
         let handle = HostHandle::reserve();
         let bridge = Rc::new(RefCell::new(DomBridge {
@@ -399,6 +472,7 @@ impl ScriptRuntime {
             pending: Rc::clone(&pending),
             next_key: Cell::new(0),
             handle,
+            policy,
         }));
         let bridge_dyn: Rc<RefCell<dyn HostBridge>> = bridge.clone();
         handle.register_at(&bridge_dyn);
@@ -433,6 +507,12 @@ impl ScriptRuntime {
     /// Returns [`Error::Js`] on a script exception; the message is kept
     /// verbatim (no silent swallowing).
     pub fn execute(&mut self, source: &str) -> Result<()> {
+        // Script boundary PEP: inline code is evaluated only if the
+        // document CSP allows it (fail closed on unknown expressions).
+        let policy = self.bridge.borrow().policy.clone();
+        if !policy.csp.allows_inline_script(&policy.document) {
+            return Err(Error::Js("blocked by CSP: inline script".to_owned()));
+        }
         self.runtime.eval(source).map_err(js_to_error)?;
         self.runtime.run_jobs().map_err(js_to_error)?;
         Ok(())
@@ -516,6 +596,12 @@ mod tests {
     fn runtime() -> ScriptRuntime {
         let state = Rc::new(RefCell::new(DomState::new(document_tree())));
         ScriptRuntime::new(state).expect("runtime")
+    }
+
+    fn find_target(tree: &Tree) -> rustium_dom::NodeId {
+        tree.descendants(tree.document())
+            .find(|&node| tree.attribute(node, "id") == Some("target"))
+            .expect("target element")
     }
 
     #[test]
@@ -609,6 +695,57 @@ mod tests {
                 .collect::<String>()
         };
         assert_eq!(text, "clicked 1");
+    }
+
+    fn text_of(tree: &Tree, node: rustium_dom::NodeId) -> String {
+        tree.descendants(node)
+            .filter_map(|child| match tree.kind(child) {
+                NodeKind::Text(value) => Some(value.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn csp_blocks_inline_scripts() {
+        let state = Rc::new(RefCell::new(DomState::new(document_tree())));
+        let policy = DomPolicy {
+            document: Origin::parse("https://app.example").expect("origin"),
+            csp: CspPolicy::from_meta("script-src 'none'"),
+            block_third_party: false,
+        };
+        let mut runtime = ScriptRuntime::with_policy(state, policy).expect("runtime");
+        let error = runtime
+            .execute("document.getElementById('target').textContent = 'nope';")
+            .unwrap_err();
+        assert!(error.to_string().contains("blocked by CSP"), "{error}");
+        let tree = runtime.tree();
+        let target = find_target(&tree);
+        assert_eq!(text_of(&tree, target), "");
+    }
+
+    #[test]
+    fn csp_blocks_url_bearing_attribute_writes() {
+        let state = Rc::new(RefCell::new(DomState::new(document_tree())));
+        let policy = DomPolicy {
+            document: Origin::parse("https://app.example").expect("origin"),
+            csp: CspPolicy::from_meta("connect-src 'none'"),
+            block_third_party: false,
+        };
+        let mut runtime = ScriptRuntime::with_policy(state, policy).expect("runtime");
+        let error = runtime
+            .execute(
+                "document.getElementById('target').setAttribute('src', 'https://cdn.example/x');",
+            )
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("blocked by document policy"),
+            "{error}"
+        );
+        // A relative URL is not an absolute origin and is unaffected.
+        runtime
+            .execute("document.getElementById('target').setAttribute('src', '/local');")
+            .expect("relative URL allowed");
     }
 
     #[test]

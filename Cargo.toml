@@ -19,6 +19,7 @@ members = [
     "crates/rustium-text",
     "crates/rustium-webapi",
     "tests/conformance",
+    "tests/fuzz",
     "tests/integration",
 ]
 

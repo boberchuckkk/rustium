@@ -280,8 +280,23 @@ suite recorded (`docs/baselines/phase7.md`).
 - Threat model document reviewed; fuzzing harnesses for the parser and
   network pipeline.
 
-Exit criteria: fuzzing runs with zero high-severity findings open;
-security checklist in SECURITY.md audited against implementation.
+Status: done (2026-11-18, ADR-0014).
+
+Exit criteria: met — fuzzing runs on the parser and network-owned
+parsers completed with zero panics (12,000+ generated inputs; see
+`docs/baselines/phase8.md`); the SECURITY.md §6 checklist was audited
+against the implementation and recorded in the same baseline (one item
+— `cargo-deny` availability — is explicitly marked unverified locally).
+
+- Shared `Origin` parser and CSP PEP (`rustium-security`) enforced at
+  fetch, script and DOM boundaries; unknown CSP expressions deny.
+- `<meta http-equiv="Content-Security-Policy">` is the only policy
+  source in this phase; response-header CSP is a documented limit.
+- Threat model written and reviewed against implementation:
+  `docs/threat-model.md`.
+- Stable deterministic fuzz harness crate `tests/fuzz` (no nightly
+  toolchain change): `cargo run -p rustium-fuzz -- all 2000 3`.
+- No `unsafe` added; no telemetry or background requests.
 
 ## Phase 9+ — Web platform breadth
 

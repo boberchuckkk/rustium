@@ -129,6 +129,9 @@ Supported script surface:
   and the event type name as the first argument; capture-phase script
   listeners are not supported yet;
 - the `load` event is dispatched after all inline scripts;
+- a `<meta http-equiv="Content-Security-Policy">` policy is enforced at
+  the script boundary (`script-src`) and for URL-bearing DOM attribute
+  writes (`connect-src`/`default-src`); unknown expressions deny;
 - exceptions become `Error::Js` / `ScriptedPage::script_errors`, never
   panics; scripts are isolated one runtime per page.
 

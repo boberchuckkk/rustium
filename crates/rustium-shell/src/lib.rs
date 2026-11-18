@@ -21,7 +21,8 @@
 use rustium_core::Result;
 use rustium_dom::{NodeKind, Tree};
 use rustium_layout::{DisplayList, Size};
-use rustium_webapi::{DomState, ScriptRuntime};
+use rustium_security::{CspPolicy, Origin};
+use rustium_webapi::{DomPolicy, DomState, ScriptRuntime};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -117,10 +118,34 @@ fn inline_scripts(tree: &Tree) -> std::result::Result<Vec<String>, rustium_core:
     Ok(scripts)
 }
 
+/// Reads the first `<meta http-equiv="Content-Security-Policy">`
+/// directive value. This is the only CSP source implemented in
+/// Phase 8 (ADR-0014).
+fn document_csp(tree: &Tree) -> CspPolicy {
+    for node in tree.descendants(tree.document()) {
+        if tree
+            .element(node)
+            .is_some_and(|element| element.local_name == "meta")
+            && tree
+                .attribute(node, "http-equiv")
+                .is_some_and(|value| value.eq_ignore_ascii_case("content-security-policy"))
+        {
+            return CspPolicy::from_meta(tree.attribute(node, "content").unwrap_or_default());
+        }
+    }
+    CspPolicy::default()
+}
+
+/// The document origin used for `'self'` comparisons. Local files have
+/// no real origin in the diagnostic path; they are treated as
+/// `http://localhost` and this is documented in ADR-0014.
+fn document_origin() -> Origin {
+    Origin::parse("http://localhost").expect("valid diagnostic origin")
+}
+
 /// Renders one HTML document through the full pipeline with inline
-/// scripts (Phase 6, ADR-0012): parse → execute scripts → restyle →
-/// layout → paint. Script errors are reported in
-/// [`ScriptedPage::script_errors`], never silently swallowed.
+/// scripts (Phase 6, ADR-0012), enforcing the document CSP at the
+/// script boundary (Phase 8, ADR-0012/0014).
 ///
 /// # Errors
 /// Returns [`rustium_core::Error`] for infrastructure failures (parse,
@@ -128,7 +153,13 @@ fn inline_scripts(tree: &Tree) -> std::result::Result<Vec<String>, rustium_core:
 pub fn render_page_with_scripts(html: &str, viewport: Size) -> Result<ScriptedPage> {
     let parsed = rustium_html::parse_document(html)?;
     let state = Rc::new(RefCell::new(DomState::new(parsed.tree.clone())));
-    let mut runtime = ScriptRuntime::new(Rc::clone(&state))?;
+    let csp = document_csp(&parsed.tree);
+    let policy = DomPolicy {
+        document: document_origin(),
+        csp,
+        block_third_party: false,
+    };
+    let mut runtime = ScriptRuntime::with_policy(Rc::clone(&state), policy)?;
     let mut script_errors = Vec::new();
     for source in inline_scripts(&parsed.tree)? {
         if let Err(error) = runtime.execute(&source) {
@@ -266,6 +297,26 @@ mod tests {
         .expect("scripted render");
         assert_eq!(page.script_errors.len(), 1);
         assert_ne!(page.script_errors[0], "");
+    }
+
+    #[test]
+    fn csp_meta_blocks_inline_script() {
+        let page = render_page_with_scripts(
+            "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" \
+             content=\"script-src 'none'\"></head><body><p id=\"t\">before</p>\
+             <script>document.getElementById('t').textContent = 'blocked';</script>\
+             </body></html>",
+            Size {
+                width: 200.0,
+                height: 100.0,
+            },
+        )
+        .expect("scripted render");
+        assert_eq!(page.script_errors.len(), 1);
+        assert!(page.script_errors[0].contains("blocked by CSP"));
+        assert!(page.display_list.items.iter().any(
+            |item| matches!(item, rustium_layout::DisplayItem::Text { text, .. } if text == "before")
+        ));
     }
 
     #[test]

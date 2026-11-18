@@ -50,6 +50,7 @@ cargo test  --workspace            # unit + integration tests
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo bench -p rustium-bench       # benchmarks
+cargo run -p rustium-fuzz -- all 2000 3   # stable fuzz harnesses
 cargo run -p rustium-test-browser  # diagnostic binary
 cargo run -p rustium-test-browser -- --version
 cargo run -p rustium-test-browser -- fetch https://example.com/ out.bin
@@ -57,13 +58,18 @@ cargo run -p rustium-test-browser -- fetch https://example.com/ out.bin
 
 ## Current status
 
-**Phase 7 — Networking and storage** (see [ROADMAP.md](ROADMAP.md)):
-HTML → DOM → CSS subset → style → layout → display list → software
-raster or GPU compositor, with inline scripts before styling. Resource
-loading is explicit and privacy-preserving (ADR-0013): a synchronous
-GET-only fetcher consults the origin policy before any socket, cache
-and cookie stores are in-memory only, and automated tests use loopback
-only.
+**Phase 8 — Security hardening** (see [ROADMAP.md](ROADMAP.md)):
+all implemented boundaries (fetch, DOM writes, inline scripts) consult
+one origin/CSP policy from `rustium-security`; unknown CSP expressions
+deny. A threat model is in [docs/threat-model.md](docs/threat-model.md),
+the security checklist audit and deterministic fuzz results in
+`docs/baselines/phase8.md`. The engine still has no process sandbox,
+execution budget or response-header CSP — documented limits, not
+implied guarantees.
+
+**Engine pipeline:** HTML → DOM → CSS subset → style → layout → display
+list → software raster or GPU compositor, with inline scripts before
+styling and an explicit GET-only fetcher (ADRs 0010–0014).
 
 ```sh
 cargo run -p rustium-test-browser -- script page.html out.png 200 150

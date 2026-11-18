@@ -110,3 +110,6 @@ Report handling goals (to be finalized as the project grows):
 4. Security-relevant behavior (origin checks, PEPs) covered by tests.
 5. SECURITY.md and threat model updated for new functionality.
 6. Privacy invariants still hold (see §1).
+
+Phase 8 audit results (including one locally unverifiable item) are in
+`docs/baselines/phase8.md`; the threat model is `docs/threat-model.md`.

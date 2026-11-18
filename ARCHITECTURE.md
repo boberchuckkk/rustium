@@ -50,7 +50,7 @@ and a clear API surface. Crates are versioned in lockstep with the workspace.
          │                  │                     ▼                ▼
 | `rustium-network`     | HTTP(S) fetch pipeline, cache hooks                                       | implemented (Phase 7: GET-only synchronous fetcher, policy PEP, ADR-0013) |
 | `rustium-storage`     | HTTP cache, cookies, future site storage                                  | implemented (Phase 7: in-memory HttpCache + CookieJar, ADR-0013) |
-| `rustium-security`    | Origin model, CSP hooks, sandbox boundaries                               | implemented (Phase 7: Origin + FetchPolicy PEP; CSP still Phase 8) |
+| `rustium-security`    | Origin model, CSP hooks, sandbox boundaries                               | implemented (Phase 7 origin + fetch PEP; Phase 8 CSP PEP and shared origin parser, ADR-0014) |
 | `rustium-platform`    | OS abstraction: threads, timers, filesystem, windowing traits             | implemented (Phase 5: `WindowHost` window boundary trait; winit implementation behind the `winit` feature — ADR-0010) |
 | `rustium-js`          | Script runtime behind an abstraction layer: lifecycle, value bridge, host objects | implemented (Phase 6: Boa 0.22, zero unsafe, ADR-0012) |
 | `rustium-webapi`      | Script-visible window/document/element/event subset over the DOM                | implemented (Phase 6: DOM bridge + event dispatch, ADR-0012) |
@@ -260,4 +260,13 @@ template. Current records:
 - ADR-0012 — Adopt Boa 0.22 as the Phase 6 JS engine; zero unsafe.
 - ADR-0013 — Network stack: hyper + rustls, fetch policy PEP and cache
   hooks; in-memory cookie jar and cache.
+- ADR-0014 — Phase 8 security boundaries, fail-closed CSP subset and
+  deterministic fuzzing harnesses.
+
+## 10a. Security documents
+
+- [SECURITY.md](SECURITY.md) — privacy commitments, boundaries, reporting.
+- [docs/threat-model.md](docs/threat-model.md) — Phase 8 threat model
+  reviewed against implementation (assets, actors, PEPs, residual risks).
+- `docs/baselines/phase8.md` — fuzzing results and checklist audit.
 

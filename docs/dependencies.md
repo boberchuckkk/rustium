@@ -51,7 +51,7 @@ A dependency may be added only when all of the following hold:
 | `hyper-rustls` + `rustls` | `rustium-network` | **Adopted 2026-11-18 (ADR-0013)**: TLS integration (hyper-rustls 0.27.10, rustls 0.23.37; Apache-2.0 OR ISC OR MIT). Default `aws-lc-rs` provider disabled in favour of `ring`; certificate verification uses the OS trust store (`rustls-native-certs`) — no bundled root list, no root download, no telemetry. |
 | `tokio`     | `rustium-network`  | **Adopted 2026-11-18 (ADR-0013)**: async runtime (1.54.1, MIT, MSRV 1.85) used only behind the synchronous `Fetcher` facade; one worker thread, created explicitly, no background tasks. |
 | `http-body-util` | `rustium-network` | **Adopted 2026-11-18 (ADR-0013)**: body collection helpers (0.1.5, MIT); no I/O of its own. |
-| `url`       | `rustium-network`, `rustium-storage` | **Adopted 2026-11-18 (ADR-0013)**: WHATWG URL parser (2.5.8, MIT OR Apache-2.0); used for scheme/host/port validation before any network or cookie decision. |
+| `url`       | `rustium-security`, `rustium-storage` | **Adopted 2026-11-18 (ADR-0013)**: WHATWG URL parser (2.5.8, MIT OR Apache-2.0); used for scheme/host/port validation before any network, cookie or CSP decision. Phase 8 made `rustium_security::Origin::parse` the single conversion point (ADR-0014). |
 
 ## 3a-1. Vendored font assets
 

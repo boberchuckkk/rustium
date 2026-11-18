@@ -48,6 +48,22 @@ impl Origin {
         Ok(Self { scheme, host, port })
     }
 
+    /// Parses an absolute URL into an origin. This is the single
+    /// URL→origin conversion used by every boundary in the engine.
+    ///
+    /// # Errors
+    /// Returns [`PolicyError`] for a malformed URL or unsupported
+    /// scheme/host/port.
+    pub fn parse(url: &str) -> Result<Self, PolicyError> {
+        let parsed =
+            url::Url::parse(url).map_err(|error| PolicyError::InvalidUrl(error.to_string()))?;
+        let host = parsed.host_str().ok_or(PolicyError::EmptyHost)?;
+        let port = parsed
+            .port_or_known_default()
+            .ok_or(PolicyError::InvalidPort)?;
+        Self::new(parsed.scheme(), host, port)
+    }
+
     /// Returns the scheme (`http` or `https`).
     #[must_use]
     pub fn scheme(&self) -> &str {
@@ -103,6 +119,8 @@ pub enum PolicyError {
     EmptyHost,
     /// Port 0 is not a valid destination.
     InvalidPort,
+    /// The URL could not be parsed.
+    InvalidUrl(String),
 }
 
 impl fmt::Display for PolicyError {
@@ -111,6 +129,7 @@ impl fmt::Display for PolicyError {
             Self::UnsupportedScheme(scheme) => write!(f, "unsupported URL scheme: {scheme}"),
             Self::EmptyHost => f.write_str("URL has no host"),
             Self::InvalidPort => f.write_str("invalid port 0"),
+            Self::InvalidUrl(message) => write!(f, "invalid URL: {message}"),
         }
     }
 }
@@ -125,6 +144,8 @@ pub enum DenyReason {
     ThirdParty,
     /// No top-level origin is configured and the caller requires one.
     NoTopLevelOrigin,
+    /// The document's CSP forbids this request.
+    Csp,
 }
 
 /// The outcome of a fetch policy check.
@@ -136,12 +157,129 @@ pub enum FetchDecision {
     Deny(DenyReason),
 }
 
+/// One CSP source expression. Expressions we do not understand are
+/// represented explicitly and never match (fail closed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CspSource {
+    /// `'none'` — nothing matches.
+    None,
+    /// `'self'` — the document's own origin.
+    SelfOrigin,
+    /// `*` — any origin.
+    Wildcard,
+    /// `http:` / `https:` — a scheme source.
+    Scheme(String),
+    /// A full origin (`https://example.com`).
+    Origin(Origin),
+    /// An unsupported expression; deliberately never matches.
+    Unsupported(String),
+}
+
+impl CspSource {
+    fn parse(value: &str) -> Self {
+        match value {
+            "'none'" => Self::None,
+            "'self'" => Self::SelfOrigin,
+            "*" => Self::Wildcard,
+            value if value.ends_with(':') => {
+                Self::Scheme(value.trim_end_matches(':').to_ascii_lowercase())
+            }
+            value => Origin::parse(value)
+                .map_or_else(|_| Self::Unsupported(value.to_owned()), Self::Origin),
+        }
+    }
+}
+
+/// The CSP directive a check belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CspDirective {
+    /// Script execution (`script-src`, falling back to `default-src`).
+    Script,
+    /// Network requests (`connect-src`, falling back to `default-src`).
+    Connect,
+}
+
+/// A deliberately small Content Security Policy implementation.
+///
+/// Supported directives: `default-src`, `script-src`, `connect-src`.
+/// Supported expressions: `'none'`, `'self'`, `*`, `http:`/`https:`
+/// and explicit origins. Unknown expressions deny (fail closed).
+/// A policy with no directives allows everything (no CSP present).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CspPolicy {
+    default: Option<Vec<CspSource>>,
+    script: Option<Vec<CspSource>>,
+    connect: Option<Vec<CspSource>>,
+}
+
+impl CspPolicy {
+    /// Parses a `<meta http-equiv="Content-Security-Policy">` content
+    /// value. Duplicate directives use the first occurrence; an empty
+    /// directive list denies that directive (fail closed).
+    #[must_use]
+    pub fn from_meta(content: &str) -> Self {
+        let mut policy = Self::default();
+        for directive in content.split(';') {
+            let mut tokens = directive.split_whitespace();
+            let Some(name) = tokens.next() else {
+                continue;
+            };
+            let sources: Vec<CspSource> = tokens.map(CspSource::parse).collect();
+            match name.to_ascii_lowercase().as_str() {
+                "default-src" if policy.default.is_none() => policy.default = Some(sources),
+                "script-src" if policy.script.is_none() => policy.script = Some(sources),
+                "connect-src" if policy.connect.is_none() => policy.connect = Some(sources),
+                _ => {}
+            }
+        }
+        policy
+    }
+
+    fn list(&self, directive: CspDirective) -> Option<&[CspSource]> {
+        match directive {
+            CspDirective::Script => self.script.as_deref().or(self.default.as_deref()),
+            CspDirective::Connect => self.connect.as_deref().or(self.default.as_deref()),
+        }
+    }
+
+    /// Checks an operation against `directive`. `target` is `None`
+    /// for inline script execution.
+    #[must_use]
+    pub fn allows(
+        &self,
+        directive: CspDirective,
+        document: &Origin,
+        target: Option<&Origin>,
+    ) -> bool {
+        let Some(list) = self.list(directive) else {
+            return true; // no CSP for this directive
+        };
+        if list.iter().any(|source| matches!(source, CspSource::None)) {
+            return false;
+        }
+        list.iter().any(|source| match source {
+            CspSource::None | CspSource::Unsupported(_) => false,
+            CspSource::SelfOrigin => target.is_none_or(|target| document.same_origin(target)),
+            CspSource::Wildcard => true,
+            CspSource::Scheme(scheme) => target.is_some_and(|target| target.scheme() == scheme),
+            CspSource::Origin(origin) => target.is_some_and(|target| target.same_origin(origin)),
+        })
+    }
+
+    /// Whether inline scripts are allowed by `script-src`.
+    #[must_use]
+    pub fn allows_inline_script(&self, document: &Origin) -> bool {
+        self.allows(CspDirective::Script, document, None)
+    }
+}
+
 /// Fetch policy enforcement point (PEP). Construction is explicit: a
 /// fetcher cannot accidentally get a permissive default.
 #[derive(Debug, Clone)]
 pub struct FetchPolicy {
     top_level: Option<Origin>,
     block_third_party: bool,
+    csp: CspPolicy,
 }
 
 impl FetchPolicy {
@@ -152,12 +290,40 @@ impl FetchPolicy {
         Self {
             top_level,
             block_third_party,
+            csp: CspPolicy {
+                default: None,
+                script: None,
+                connect: None,
+            },
+        }
+    }
+
+    /// Attaches a document CSP. `connect-src`/`default-src` are then
+    /// enforced at the fetch PEP before any I/O.
+    #[must_use]
+    pub const fn with_csp(
+        top_level: Option<Origin>,
+        block_third_party: bool,
+        csp: CspPolicy,
+    ) -> Self {
+        Self {
+            top_level,
+            block_third_party,
+            csp,
         }
     }
 
     /// Checks `target`, returning a decision *before* any network I/O.
     #[must_use]
     pub fn check(&self, target: &Origin) -> FetchDecision {
+        if let Some(top) = &self.top_level
+            && !self.csp.allows(CspDirective::Connect, top, Some(target))
+        {
+            return FetchDecision::Deny(DenyReason::Csp);
+        }
+        if self.top_level.is_none() && self.csp != CspPolicy::default() {
+            return FetchDecision::Deny(DenyReason::Csp);
+        }
         if !self.block_third_party {
             return FetchDecision::Allow;
         }
@@ -180,6 +346,42 @@ mod tests {
     #[test]
     fn version_matches_rustium_core() {
         assert_eq!(VERSION, rustium_core::VERSION);
+    }
+
+    #[test]
+    fn csp_inline_script_is_fail_closed() {
+        let document = origin("http", "localhost", 8080);
+        let none = CspPolicy::from_meta("script-src 'none'");
+        assert!(!none.allows_inline_script(&document));
+        let self_policy = CspPolicy::from_meta("script-src 'self'");
+        assert!(self_policy.allows_inline_script(&document));
+        let unknown = CspPolicy::from_meta("script-src 'nonce-abc'");
+        assert!(!unknown.allows_inline_script(&document));
+        // default-src is the fallback for undeclared directives.
+        let default_none = CspPolicy::from_meta("default-src 'none'");
+        assert!(!default_none.allows_inline_script(&document));
+    }
+
+    #[test]
+    fn csp_connect_and_fetch_policy_integrate() {
+        let document = origin("https", "app.example", 443);
+        let csp = CspPolicy::from_meta("connect-src 'self'");
+        let policy = FetchPolicy::with_csp(Some(document), true, csp);
+        assert_eq!(
+            policy.check(&Origin::parse("https://app.example/api").unwrap()),
+            FetchDecision::Allow
+        );
+        assert_eq!(
+            policy.check(&Origin::parse("https://third.example/api").unwrap()),
+            FetchDecision::Deny(DenyReason::Csp)
+        );
+    }
+
+    #[test]
+    fn origin_parse_normalizes_urls() {
+        let origin = Origin::parse("HTTP://Example.COM:8080/x?y=1").expect("parse");
+        assert_eq!(origin.to_string(), "http://example.com:8080");
+        assert!(Origin::parse("file:///x").is_err());
     }
 
     #[test]
