@@ -52,28 +52,27 @@ cargo fmt --all -- --check
 cargo bench -p rustium-bench       # benchmarks
 cargo run -p rustium-test-browser  # diagnostic binary
 cargo run -p rustium-test-browser -- --version
+cargo run -p rustium-test-browser -- fetch https://example.com/ out.bin
 ```
 
 ## Current status
 
-**Phase 6 — JavaScript integration** (see [ROADMAP.md](ROADMAP.md)):
-HTML → DOM → CSS subset → style → layout (block + inline line boxes) →
-display list → software raster or GPU compositor. Inline scripts run
-before styling; DOM mutations and event handlers are visible in the
-rendered result (ADR-0012, zero `unsafe`):
+**Phase 7 — Networking and storage** (see [ROADMAP.md](ROADMAP.md)):
+HTML → DOM → CSS subset → style → layout → display list → software
+raster or GPU compositor, with inline scripts before styling. Resource
+loading is explicit and privacy-preserving (ADR-0013): a synchronous
+GET-only fetcher consults the origin policy before any socket, cache
+and cookie stores are in-memory only, and automated tests use loopback
+only.
 
 ```sh
 cargo run -p rustium-test-browser -- script page.html out.png 200 150
+cargo run -p rustium-test-browser -- fetch http://localhost:8080/resource out.bin
 ```
 
-The `render` command stays script-free (static pages) and `window`
-shows a live GPU-presented page with scripts enabled. The supported
-Web API subset (`window`, `document`, elements, events) and all
-limitations are documented in [docs/js-integration.md](docs/js-integration.md)
-and [docs/js-security.md](docs/js-security.md). Golden-image,
-GPU-parity and script-integration tests pin the output deterministically;
-everything outside the implemented subset fails loudly, never silently
-faked. See ARCHITECTURE.md §2 for the per-crate status.
+Everything outside the implemented subset fails loudly. See
+ARCHITECTURE.md §2 for per-crate status, `docs/js-security.md` and
+SECURITY.md for boundary reviews.
 
 ## License
 

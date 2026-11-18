@@ -16,6 +16,7 @@ See MEMORY.md for the philosophy (measure, don't assume).
 | `benches/cpu.rs`    | cpu               | Phase 1+         | HTML parse, CSS parse, selector matching, cascade, layout, software paint, text primitives, DOM mutation scenarios |
 | `benches/gpu.rs`    | gpu               | Phase 5 (ADR-0010) | `GpuRenderer::paint` frame time (batch + dispatch + readback) over the shared `cpu.rs` corpus |
 | `benches/js.rs`     | js                | Phase 6 (ADR-0012) | JS eval, eval + host function, eval + host object round-trips |
+| `benches/resource_loading.rs` | resource_loading | Phase 7 (ADR-0013) | Loopback HTTP fetch and cache-hit latency (no external network) |
 | `benches/resource_loading.rs` | resource_loading | Phase 7+ | Fetch pipeline latency/throughput against loopback servers |
 
 ## 2. Rules
@@ -56,6 +57,13 @@ consume identical inputs). First GPU baseline:
 `benches/js.rs` landed with the JS integration (ADR-0012): it measures
 `rustium-js` eval and host round-trips over the Boa 0.22 runtime.
 Baseline: `docs/baselines/phase6.md`.
+
+## 3e. Phase 7 status
+
+`benches/resource_loading.rs` landed with the fetch pipeline
+(ADR-0013): it measures a full HTTP/1.1 fetch against a local loopback
+server and the cache-hit path. All benchmark traffic is loopback-only;
+no external host is contacted. Baseline: `docs/baselines/phase7.md`.
 
 ## 4. Reporting
 

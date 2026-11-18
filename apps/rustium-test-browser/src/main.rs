@@ -61,6 +61,32 @@ fn main() {
                 exit_with(&message);
             }
         }
+        Some("fetch") => {
+            let url = match args.get(1) {
+                Some(url) => url.clone(),
+                None => usage_exit(),
+            };
+            // Explicit CLI invocation only: no navigation, no auto-fetch.
+            let fetcher =
+                rustium_network::Fetcher::new(rustium_security::FetchPolicy::new(None, false))
+                    .unwrap_or_else(|err| exit_with(&err.to_string()));
+            let response = fetcher
+                .fetch_url(&url)
+                .unwrap_or_else(|err| exit_with(&err.to_string()));
+            println!(
+                "{} {} ({} bytes, from cache: {})",
+                response.url,
+                response.status,
+                response.body.len(),
+                response.from_cache
+            );
+            if let Some(output) = args.get(2) {
+                std::fs::write(output, &response.body)
+                    .unwrap_or_else(|err| exit_with(&format!("writing {output}: {err}")));
+            } else {
+                let _ = std::io::Write::write_all(&mut std::io::stdout(), &response.body);
+            }
+        }
         Some("window") => {
             let (input, width, height) = match (args.get(1), args.get(2), args.get(3)) {
                 (Some(input), width, height) => {
@@ -140,6 +166,7 @@ fn usage_exit() -> ! {
     println!("  rustium-test-browser render <input.html> <output.png> [width] [height]");
     println!("  rustium-test-browser script <input.html> <output.png> [width] [height]");
     println!("  rustium-test-browser window <input.html> [width] [height]");
+    println!("  rustium-test-browser fetch <http(s)://url> [output-file]");
     std::process::exit(2);
 }
 

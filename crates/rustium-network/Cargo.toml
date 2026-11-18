@@ -8,6 +8,13 @@ license.workspace = true
 
 [dependencies]
 rustium-core = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+hyper-rustls = { workspace = true }
+tokio = { workspace = true }
+http-body-util = { workspace = true }
+url = { workspace = true }
+rustium-security = { workspace = true }
 
 [lints]
 workspace = true

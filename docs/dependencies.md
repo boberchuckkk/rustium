@@ -46,6 +46,12 @@ A dependency may be added only when all of the following hold:
 | `pollster`  | `rustium-renderer` | **Adopted 2026-11-17 (ADR-0010)**: minimal blocking executor (0.4.0), `MIT OR Apache-2.0`, no unsafe, no I/O, no telemetry. Used only to block on wgpu's async adapter/device requests at renderer construction; engine code stays synchronous. |
 | `raw-window-handle` | `rustium-platform`, `rustium-renderer` | **Adopted 2026-11-17 (ADR-0010)**: the window-handle interop types of the winit/wgpu ecosystem (0.6.2), `MIT OR Apache-2.0`, no unsafe in our usage. Defines the `WindowHost` platform boundary: the engine depends on handles, never on a UI toolkit. |
 | `winit`     | `rustium-platform` (optional, `winit` feature) | **Adopted 2026-11-17 (ADR-0010)**: the de-facto Rust windowing/event-loop library (0.30.13), `Apache-2.0`, no network/telemetry surface. Sits behind the `winit` feature of `rustium-platform` implementing the `WindowHost` trait; engine crates never depend on it — only the test browser enables the feature. 0.31 stayed out (beta). |
+| `hyper`     | `rustium-network`  | **Adopted 2026-11-18 (ADR-0013)**: the HTTP/1.1 + HTTP/2 implementation (1.12.0, MIT, MSRV 1.63), actively maintained, no network activity on its own beyond sockets given to it by the caller. Owns wire protocol correctness only; Rustium owns the fetch policy. |
+| `hyper-util`| `rustium-network`  | **Adopted 2026-11-18 (ADR-0013)**: Tokio client utilities for hyper (0.1.21, MIT, MSRV 1.85); legacy client + executor only. No telemetry. |
+| `hyper-rustls` + `rustls` | `rustium-network` | **Adopted 2026-11-18 (ADR-0013)**: TLS integration (hyper-rustls 0.27.10, rustls 0.23.37; Apache-2.0 OR ISC OR MIT). Default `aws-lc-rs` provider disabled in favour of `ring`; certificate verification uses the OS trust store (`rustls-native-certs`) — no bundled root list, no root download, no telemetry. |
+| `tokio`     | `rustium-network`  | **Adopted 2026-11-18 (ADR-0013)**: async runtime (1.54.1, MIT, MSRV 1.85) used only behind the synchronous `Fetcher` facade; one worker thread, created explicitly, no background tasks. |
+| `http-body-util` | `rustium-network` | **Adopted 2026-11-18 (ADR-0013)**: body collection helpers (0.1.5, MIT); no I/O of its own. |
+| `url`       | `rustium-network`, `rustium-storage` | **Adopted 2026-11-18 (ADR-0013)**: WHATWG URL parser (2.5.8, MIT OR Apache-2.0); used for scheme/host/port validation before any network or cookie decision. |
 
 ## 3a-1. Vendored font assets
 
@@ -76,7 +82,7 @@ A dependency may be added only when all of the following hold:
 | Candidate    | Purpose                | Notes before adoption |
 |--------------|------------------------|-----------------------|
 | `cssparser`  | CSS syntax             | Same ecosystem as html5ever; **evaluation deferred per ADR-0008** (2026-11-16): re-open when the value grammar grows beyond the Phase 3 property set (relative units, function values, escaped strings). |
-| `hyper` + `rustls` | HTTP(S) stack    | Verify HTTP/2 and connection management fit; `rustls` preferred over OpenSSL for pure-Rust security story. |
+| `hyper` + `rustls` | HTTP(S) stack    | **Adopted 2026-11-18 (ADR-0013)** — moved to the decisions table above; GET-only in Phase 7, HTTP/2 negotiated over TLS, cache hooks explicit. |
 | `tokio`      | Async execution        | Adopt only where async execution is genuinely appropriate (network/storage), not engine-wide by default. |
 | `serde`      | Serialization          | Only for defined formats (config, devtools, cache metadata), not as a general object model. |
 | `tracing`    | Diagnostics            | Structured logging behind a feature flag; no logs may contain user data; must be compiled out or disabled by default in release engines. |

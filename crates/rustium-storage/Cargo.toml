@@ -8,6 +8,9 @@ license.workspace = true
 
 [dependencies]
 rustium-core = { workspace = true }
+rustium-network = { workspace = true }
+rustium-security = { workspace = true }
+url = { workspace = true }
 
 [lints]
 workspace = true

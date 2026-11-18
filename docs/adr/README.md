@@ -33,3 +33,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0010| GPU compositor: `wgpu` 30 compute path over the display list | Accepted |
 | ADR-0011| JS engine selection deferred pending the unsafe-policy decision | Superseded by ADR-0012 |
 | ADR-0012| Adopt Boa 0.22 as the Phase 6 JS engine (zero unsafe) | Accepted |
+| ADR-0013| Network stack: hyper + rustls, fetch PEP, cache hooks | Accepted |

@@ -48,9 +48,9 @@ and a clear API surface. Crates are versioned in lockstep with the workspace.
 | `rustium-renderer`    | Display list consumption, painting, presentation                          | implemented (Phase 4: software raster + anti-aliased real-font glyphs; Phase 5: GPU compositor over `wgpu` compute — ADR-0010 — byte-identical to the software path, plus surface presentation) |
          │                  │                     │                │
          │                  │                     ▼                ▼
-| `rustium-network`     | HTTP(S) fetch pipeline, cache hooks                                       | scaffold              |
-| `rustium-storage`     | HTTP cache, cookies, future site storage                                  | scaffold              |
-| `rustium-security`    | Origin model, CSP hooks, sandbox boundaries                               | scaffold             |
+| `rustium-network`     | HTTP(S) fetch pipeline, cache hooks                                       | implemented (Phase 7: GET-only synchronous fetcher, policy PEP, ADR-0013) |
+| `rustium-storage`     | HTTP cache, cookies, future site storage                                  | implemented (Phase 7: in-memory HttpCache + CookieJar, ADR-0013) |
+| `rustium-security`    | Origin model, CSP hooks, sandbox boundaries                               | implemented (Phase 7: Origin + FetchPolicy PEP; CSP still Phase 8) |
 | `rustium-platform`    | OS abstraction: threads, timers, filesystem, windowing traits             | implemented (Phase 5: `WindowHost` window boundary trait; winit implementation behind the `winit` feature — ADR-0010) |
 | `rustium-js`          | Script runtime behind an abstraction layer: lifecycle, value bridge, host objects | implemented (Phase 6: Boa 0.22, zero unsafe, ADR-0012) |
 | `rustium-webapi`      | Script-visible window/document/element/event subset over the DOM                | implemented (Phase 6: DOM bridge + event dispatch, ADR-0012) |
@@ -87,7 +87,7 @@ data-flow edges (implemented incrementally as crates gain content):
         │                  │              ADR-0009)                 a feature; ADR-0010)
         ▼                  │
   rustium-js ───▶ rustium-webapi
-  rustium-network ───▶ rustium-storage
+  rustium-network ◀─── rustium-storage (implements CacheStore)
   rustium-security (consulted by network, dom, webapi, js)
                     ┌──────────────┴─────────────┐
                     ▼                            ▼
@@ -258,4 +258,6 @@ template. Current records:
 - ADR-0011 — JS engine selection deferred pending the unsafe-policy
   decision (superseded by ADR-0012).
 - ADR-0012 — Adopt Boa 0.22 as the Phase 6 JS engine; zero unsafe.
+- ADR-0013 — Network stack: hyper + rustls, fetch policy PEP and cache
+  hooks; in-memory cookie jar and cache.
 

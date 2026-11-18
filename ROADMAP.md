@@ -250,8 +250,28 @@ review documented (`docs/js-security.md`). Engine: Boa 0.22, zero
   guarantees from SECURITY.md enforced by tests (no third-party
   requests, no telemetry beacons honored beyond spec-required fetches).
 
-Exit criteria: local-loopback network tests only in CI (no real external
-requests in automated tests); benchmark suite for resource loading.
+Status: done (2026-11-18, ADR-0013).
+
+Exit criteria: met — all automated network tests use a local loopback
+server (no real external requests in CI); resource-loading benchmark
+suite recorded (`docs/baselines/phase7.md`).
+
+- Fetch pipeline: explicit synchronous `Fetcher` over hyper/tokio,
+  GET-only, 10 s timeout, HTTP/1.1 + HTTP/2 negotiated, TLS via rustls
+  with the OS trust store (ADR-0013).
+- `rustium-security`: the single origin model and a fetch policy
+  enforcement point checked before any socket/DNS operation.
+- `rustium-storage`: in-memory `HttpCache` (CacheStore hook, max-age /
+  no-store, FIFO byte budget) and `CookieJar` (no third-party sends,
+  Secure/HttpOnly rules).
+- Test browser `fetch <url> [output]` command; no auto-prefetch and no
+  background requests.
+- Privacy tests: denied fetch performs zero requests, idle fetcher
+  performs zero requests, cache hit performs zero requests, cookies
+  never cross hosts.
+- Documented limits: no POST/redirects, no persistent cache, no
+  end-to-end TLS/h2 test in CI, no origin/CSP enforcement beyond the
+  fetch PEP (Phase 8).
 
 ## Phase 8 — Security hardening
 

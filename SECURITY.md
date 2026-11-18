@@ -82,14 +82,25 @@ Report handling goals (to be finalized as the project grows):
 - Coordinate disclosure with a public advisory and fixed release.
 - No bounty program exists at this time.
 
-## 5. Known Phase 0 limitations (honest disclosure)
+## 5. Implemented boundaries (honest disclosure, updated 2026-11-18)
 
-- There is no parser, renderer, network stack or script runtime yet; no
-  meaningful attack surface exists beyond the diagnostic binary.
-- CI security tooling (cargo-deny) is currently advisory
-  (`continue-on-error`) and becomes blocking as dependencies are adopted.
-- Sandbox and process isolation do not exist yet; designs land as ADRs
-  before the corresponding phases.
+- Parser, renderer, script runtime and a GET-only fetch pipeline now
+  exist; the attack surface is no longer "diagnostic binary only".
+  Modules and their limits are documented in ARCHITECTURE.md §2 and
+  `docs/js-security.md`.
+- Fetch policy (`rustium_security::FetchPolicy`) is consulted before
+  every socket operation; third-party requests are blocked by default
+  when a top-level origin is configured. Tests assert zero requests on
+  denial and at idle against a loopback server.
+- HTTP cache and cookies are in-memory only; cookies are host-scoped,
+  `Secure` requires TLS and `HttpOnly` hides values from scripts.
+- TLS uses `rustls` with the OS trust store; HTTP/2 is negotiated by
+  the stack but CI exercises HTTP/1.1 only.
+- Sandbox/process isolation still does not exist; this is the gate for
+  Phase 8, not an implemented guarantee. No execution budget exists
+  for scripts; an infinite loop hangs a page.
+- CI security tooling (`cargo-deny`) is currently advisory
+  (`continue-on-error`) and becomes blocking as the policy stabilizes.
 
 ## 6. Security checklist (per phase gate)
 

@@ -106,6 +106,18 @@ winit = "0.30"
 # with both. Pure Rust, MIT OR Apache-2.0, no I/O.
 raw-window-handle = "0.6"
 
+# Network stack (ADR-0013, adopted 2026-11-18). hyper 1 is the HTTP/1.1 +
+# HTTP/2 implementation; hyper-util supplies the Tokio legacy client;
+# hyper-rustls/rustls (ring provider, OS trust store) provides TLS.
+# All MIT / (Apache-2.0 OR ISC OR MIT), pure Rust, no network activity on
+# their own, MSRV <= 1.85. No telemetry-capable features enabled.
+hyper = { version = "1", features = ["client", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "http2", "tokio"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["ring", "rustls-native-certs", "http1", "http2"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync"] }
+http-body-util = "0.1"
+url = "2"
+
 # JavaScript engine (ADR-0012, adopted 2026-11-18). `boa_engine` is a pure-Rust
 # ECMAScript engine (Unlicense OR MIT — MIT terms used), actively maintained
 # (0.22.0, 2026-08-28), no network/telemetry surface. Only `rustium-js` may
