@@ -31,3 +31,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0008| Keep the in-crate CSS parser for Phase 3; defer `cssparser`  | Accepted (re-evaluation at value-grammar growth) |
 | ADR-0009| Phase 4 text pipeline: `rustium-text`, `ab_glyph`, embedded Go Regular | Accepted (supersedes ADR-0007's temporary) |
 | ADR-0010| GPU compositor: `wgpu` 30 compute path over the display list | Accepted |
+| ADR-0011| JS engine selection deferred pending the unsafe-policy decision | Accepted (deferral; Phase 6 gated) |

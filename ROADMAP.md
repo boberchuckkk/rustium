@@ -223,6 +223,11 @@ golden-image (byte-identical) parity; rendering benchmarks recorded.
 - `rustium-webapi`: window/document/element/event core per spec subset;
   event dispatch wired to DOM.
 
+Status: **gate executed, engine choice deferred (ADR-0011,
+2026-11-17)**. The spike passed technically for both candidates (see
+`docs/spikes/2026-11-17-js-engine.md`); Phase 6 implementation starts
+after the project owner decides the unsafe-policy question.
+
 Exit criteria: scriptable sample pages run (event handlers, DOM
 manipulation); JS round-trip benchmarks; security review of the JS
 boundary documented.

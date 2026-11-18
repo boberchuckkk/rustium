@@ -1,7 +1,9 @@
 # Rustium JavaScript Integration Strategy
 
-Status: strategy document. The final decision gate is ADR-0003 and the
-Phase 6 spike; nothing in this document is implemented in Phase 0.
+Status: strategy document, updated 2026-11-17 after the Phase 6 spike.
+The spike is complete (see `docs/spikes/2026-11-17-js-engine.md`); the
+engine choice is deferred per ADR-0011 pending the project owner's
+unsafe-policy decision. Nothing in this document is implemented yet.
 
 ## 1. Requirements
 
@@ -94,6 +96,10 @@ Rules:
   errors are converted to engine `Result`s, never propagated as panics.
 
 ## 5. Spike checklist (pre-Phase 6 gate)
+
+Status: **executed 2026-11-17** — see
+`docs/spikes/2026-11-17-js-engine.md` and ADR-0011 for the results and
+the deferred decision.
 
 1. Build `mozjs` on Windows x64, Linux x64, macOS, and a CI Android
    triple; record toolchain requirements.
