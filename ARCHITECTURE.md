@@ -44,7 +44,7 @@ and a clear API surface. Crates are versioned in lockstep with the workspace.
 | `rustium-css`         | CSS parsing and syntax: stylesheets, selectors                            | implemented (Phase 3: complex selectors — combinators, attributes, pseudo-classes, selector lists, `!important`, full specificity; `cssparser` deferred per ADR-0008) |
 | `rustium-style`       | Selector matching, cascade, computed values                               | implemented (Phase 3: complex selector matching, full cascade sort over UA+author origins with `!important`, per-property inheritance table in `docs/css.md`; Phase 4: `display: inline` as a real value) |
 | `rustium-text`        | Font data, metrics, measurement, whitespace, bidi groundwork, glyph rasterization | implemented (Phase 4: embedded Go Regular font via `ab_glyph`, ADR-0009) |
-| `rustium-layout`      | Box tree, block/inline/flex/grid layout, fragmentation                    | implemented (Phase 4 block+inline; Phase 9 single-line flex subset, ADR-0015; grid still future) |
+| `rustium-layout`      | Box tree, block/inline/flex/grid layout, fragmentation                    | implemented (Phase 4 block+inline; Phase 9 flex + equal-column grid subsets, ADR-0015/0016; gaps/spanning still future) |
 | `rustium-renderer`    | Display list consumption, painting, presentation                          | implemented (Phase 4: software raster + anti-aliased real-font glyphs; Phase 5: GPU compositor over `wgpu` compute — ADR-0010 — byte-identical to the software path, plus surface presentation) |
          │                  │                     │                │
          │                  │                     ▼                ▼
@@ -264,6 +264,7 @@ template. Current records:
   deterministic fuzzing harnesses.
 - ADR-0015 — Phase 9 flex layout subset (row/column, justify-content,
   align-items; no wrap/grow/shrink yet).
+- ADR-0016 — Phase 9 grid subset (equal columns, row-major placement).
 
 ## 10a. Security documents
 

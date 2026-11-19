@@ -36,8 +36,17 @@ impl Loopback {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         worker_requests.fetch_add(1, Ordering::Relaxed);
-                        let mut buffer = [0u8; 4096];
-                        let _ = stream.read(&mut buffer);
+                        // Read the complete request header before
+                        // responding: a premature close makes hyper's
+                        // client report SendRequest errors under load.
+                        let mut request = Vec::new();
+                        let mut buffer = [0u8; 1024];
+                        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                            match stream.read(&mut buffer) {
+                                Ok(0) | Err(_) => break,
+                                Ok(count) => request.extend_from_slice(&buffer[..count]),
+                            }
+                        }
                         let response = format!(
                             "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{}\r\nConnection: close\r\n\r\n{}",
                             body.len(),

@@ -387,7 +387,9 @@ fn parse_value(property: &str, text: &str) -> Option<Value> {
         "display" => {
             let ident = text.trim().to_ascii_lowercase();
             match ident.as_str() {
-                "block" | "inline" | "inline-block" | "none" | "flex" => Some(Value::Ident(ident)),
+                "block" | "inline" | "inline-block" | "none" | "flex" | "grid" => {
+                    Some(Value::Ident(ident))
+                }
                 _ => None, // Other display values are a later phase.
             }
         }

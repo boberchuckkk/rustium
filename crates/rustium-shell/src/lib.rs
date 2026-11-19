@@ -327,6 +327,34 @@ mod tests {
     }
 
     #[test]
+    fn grid_page_reaches_display_list() {
+        let page = render_page(
+            "<!DOCTYPE html><html><head><style>.g{display:grid;grid-template-columns:repeat(2,1fr)}</style>\
+             </head><body><div class=\"g\"><div>a</div><div>b</div><div>c</div></div></body></html>",
+            Size {
+                width: 300.0,
+                height: 100.0,
+            },
+        )
+        .expect("grid render");
+        let positions: Vec<(String, f32, f32)> = page
+            .display_list
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                rustium_layout::DisplayItem::Text { text, x, y, .. } => {
+                    Some((text.clone(), *x, *y))
+                }
+                rustium_layout::DisplayItem::Rect { .. } => None,
+            })
+            .collect();
+        assert_eq!(positions.len(), 3);
+        assert_eq!(positions[0].2, positions[1].2);
+        assert!(positions[2].2 > positions[0].2);
+        assert!(page.png.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    #[test]
     fn csp_meta_blocks_inline_script() {
         let page = render_page_with_scripts(
             "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" \

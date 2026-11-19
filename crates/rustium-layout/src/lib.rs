@@ -257,6 +257,10 @@ impl ListBuilder<'_> {
             // Flex formatting context (ADR-0015): children are laid
             // out along one main axis with distributed free space.
             self.layout_flex(node, content_x, content_y, content_width, &style)
+        } else if style.display == Display::Grid {
+            // Grid formatting context (ADR-0016): automatic
+            // row-major placement into equal columns.
+            self.layout_grid(node, content_x, content_y, content_width, &style)
         } else {
             // Flatten the children into inline pieces in document
             // order, flushing the accumulated inline run whenever a
@@ -292,6 +296,51 @@ impl ListBuilder<'_> {
         }
 
         outer_bottom
+    }
+
+    /// Equal-column grid with automatic row-major placement
+    /// (ADR-0016). Row height is the tallest measured item in that row.
+    fn layout_grid(
+        &mut self,
+        node: NodeId,
+        content_x: f32,
+        content_y: f32,
+        content_width: f32,
+        style: &ComputedStyle,
+    ) -> f32 {
+        let items: Vec<NodeId> = self
+            .tree
+            .children(node)
+            .iter()
+            .copied()
+            .filter(|&child| {
+                self.tree.is_element(child) && self.style(child).display != Display::None
+            })
+            .collect();
+        let columns = usize::try_from(style.grid_columns.columns()).unwrap_or(usize::MAX);
+        let column_width = content_width / columns as f32;
+        let mut row_y = content_y;
+        for row in items.chunks(columns) {
+            let measured: Vec<(NodeId, Size)> = row
+                .iter()
+                .map(|&child| (child, self.measure_intrinsic(child, column_width)))
+                .collect();
+            let row_height = measured
+                .iter()
+                .map(|(_, size)| size.height)
+                .fold(0.0_f32, f32::max);
+            for (column, (child, _)) in measured.into_iter().enumerate() {
+                let margin = self.style(child).margin;
+                self.layout_block(
+                    child,
+                    content_x + column as f32 * column_width - margin.left,
+                    row_y - margin.top,
+                    column_width + margin.left + margin.right,
+                );
+            }
+            row_y += row_height;
+        }
+        row_y
     }
 
     /// Measures one flex item using real font metrics. Background
@@ -460,7 +509,7 @@ impl ListBuilder<'_> {
                         Display::Inline => {
                             self.collect_inline_children(child, child_style, pieces, pending_space);
                         }
-                        Display::Block | Display::Flex => {
+                        Display::Block | Display::Flex | Display::Grid => {
                             pieces.push(InlinePiece::Block(child));
                         }
                     }
@@ -749,6 +798,38 @@ mod tests {
         // flex-end aligns the shorter item's right edge with the wider
         // item's right edge: its x is greater.
         assert!(positions[1].1 > positions[0].1);
+    }
+
+    #[test]
+    fn grid_places_items_row_major_in_equal_columns() {
+        let html = "<!DOCTYPE html><html><head><style>\
+            .g { display: grid; grid-template-columns: repeat(2, 1fr); }\
+            </style></head><body><div class=\"g\">\
+            <div>A</div><div>B</div><div>CCC</div></div></body></html>";
+        let dl = render(html, (300.0, 200.0));
+        let positions = text_positions(&dl);
+        assert_eq!(positions.len(), 3);
+        assert!(positions[0].1 < positions[1].1, "A and B share a row");
+        assert_eq!(positions[0].2, positions[1].2);
+        assert!(positions[2].2 > positions[0].2, "CCC wraps to the next row");
+        assert_eq!(
+            positions[2].1, positions[0].1,
+            "row-major placement restarts at column 1"
+        );
+    }
+
+    #[test]
+    fn grid_three_columns_place_three_items_on_one_row() {
+        let html = "<!DOCTYPE html><html><head><style>\
+            .g { display: grid; grid-template-columns: 1fr 1fr 1fr; }\
+            </style></head><body><div class=\"g\">\
+            <div>A</div><div>B</div><div>C</div></div></body></html>";
+        let dl = render(html, (300.0, 200.0));
+        let positions = text_positions(&dl);
+        assert_eq!(positions.len(), 3);
+        assert_eq!(positions[0].2, positions[1].2);
+        assert_eq!(positions[1].2, positions[2].2);
+        assert!(positions[0].1 < positions[1].1 && positions[1].1 < positions[2].1);
     }
 
     fn rects(dl: &DisplayList) -> Vec<(Rect, Color)> {

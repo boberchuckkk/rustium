@@ -51,8 +51,46 @@ pub enum Display {
     /// A flex container: children are laid out along one main axis
     /// (Phase 9, ADR-0015).
     Flex,
+    /// A grid container: children fill equal columns in row-major
+    /// order (Phase 9, ADR-0016).
+    Grid,
     /// Element and its subtree are not laid out or painted.
     None,
+}
+
+/// Equal-column grid template, reduced from `grid-template-columns`.
+/// The Phase 9 subset supports only `repeat(N, 1fr)` and N × `1fr`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GridColumns {
+    columns: u32,
+}
+
+impl GridColumns {
+    /// Builds a template with `columns` equal columns (clamped to 1..=12).
+    #[must_use]
+    pub const fn new(columns: u32) -> Self {
+        Self {
+            columns: if columns == 0 {
+                1
+            } else if columns > 12 {
+                12
+            } else {
+                columns
+            },
+        }
+    }
+
+    /// The number of equal columns.
+    #[must_use]
+    pub const fn columns(&self) -> u32 {
+        self.columns
+    }
+}
+
+impl Default for GridColumns {
+    fn default() -> Self {
+        Self::new(1)
+    }
 }
 
 /// The main axis of a flex container. Reverse directions are not
@@ -119,6 +157,7 @@ struct DeclaredValues {
     flex_direction: Option<FlexDirection>,
     justify_content: Option<JustifyContent>,
     align_items: Option<AlignItems>,
+    grid_columns: Option<GridColumns>,
 }
 
 /// The fully resolved style of one element.
@@ -146,6 +185,8 @@ pub struct ComputedStyle {
     pub justify_content: JustifyContent,
     /// Flex cross-axis alignment. Not inherited; initial: stretch.
     pub align_items: AlignItems,
+    /// Equal-column grid template. Not inherited; initial: 1 column.
+    pub grid_columns: GridColumns,
 }
 
 impl Default for ComputedStyle {
@@ -168,6 +209,7 @@ impl ComputedStyle {
             flex_direction: FlexDirection::default(),
             justify_content: JustifyContent::default(),
             align_items: AlignItems::default(),
+            grid_columns: GridColumns::default(),
         }
     }
 }
@@ -358,6 +400,7 @@ fn apply_declaration(declared: &mut DeclaredValues, declaration: &rustium_css::D
                 "none" => Display::None,
                 "inline" | "inline-block" => Display::Inline,
                 "flex" => Display::Flex,
+                "grid" => Display::Grid,
                 // Documented simplification: every other display value
                 // the parser accepts behaves as block.
                 _ => Display::Block,
@@ -384,6 +427,9 @@ fn apply_declaration(declared: &mut DeclaredValues, declaration: &rustium_css::D
                 "flex-end" => AlignItems::FlexEnd,
                 _ => AlignItems::Stretch,
             });
+        }
+        ("grid-template-columns", Value::Ident(ident)) => {
+            declared.grid_columns = Some(parse_grid_columns(ident));
         }
         _ => {} // Unknown properties are ignored.
     }
@@ -549,6 +595,26 @@ fn is_nth_child(tree: &Tree, node: NodeId, from_start: bool) -> bool {
     first_or_last == node
 }
 
+/// Parses the Phase 9 grid subset: `repeat(N, 1fr)` or N × `1fr`.
+/// Anything else is a single column (fail-soft, documented).
+fn parse_grid_columns(text: &str) -> GridColumns {
+    let text = text.trim().to_ascii_lowercase();
+    if let Some(rest) = text.strip_prefix("repeat(")
+        && rest.contains("1fr")
+        && let Some(count) = rest
+            .split([',', ')'])
+            .next()
+            .and_then(|value| value.trim().parse::<u32>().ok())
+    {
+        return GridColumns::new(count);
+    }
+    let count = text
+        .split_whitespace()
+        .filter(|token| *token == "1fr")
+        .count();
+    GridColumns::new(u32::try_from(count).unwrap_or(u32::MAX))
+}
+
 /// Resolves declared values into a [`ComputedStyle`] by applying
 /// inheritance and initial values.
 fn resolve(declared: DeclaredValues, parent: &ComputedStyle) -> ComputedStyle {
@@ -562,6 +628,7 @@ fn resolve(declared: DeclaredValues, parent: &ComputedStyle) -> ComputedStyle {
         flex_direction: declared.flex_direction.unwrap_or_default(),
         justify_content: declared.justify_content.unwrap_or_default(),
         align_items: declared.align_items.unwrap_or_default(),
+        grid_columns: declared.grid_columns.unwrap_or_default(),
     }
 }
 
@@ -894,6 +961,26 @@ mod tests {
         assert_eq!(styles.get(span).font_size, 24.0);
         // Backgrounds do not inherit.
         assert_eq!(styles.get(p).background_color, Color::TRANSPARENT);
+    }
+
+    #[test]
+    fn grid_columns_are_resolved() {
+        let mut tree = Tree::new();
+        let node = tree.create_element(
+            "div",
+            vec![rustium_dom::Attribute {
+                prefix: None,
+                name: "class".to_owned(),
+                value: "g".to_owned(),
+            }],
+        );
+        tree.append(tree.document(), node);
+        let sheets = vec![parse_css(
+            ".g { display: grid; grid-template-columns: repeat(3, 1fr); }",
+        )];
+        let styles = recalc(&tree, &sheets);
+        assert_eq!(styles.get(node).display, Display::Grid);
+        assert_eq!(styles.get(node).grid_columns.columns(), 3);
     }
 
     #[test]

@@ -303,9 +303,10 @@ against the implementation and recorded in the same baseline (one item
 Status (2026-11-18, ADR-0015): **first slice done — flex layout**;
 the other bullets below remain future work.
 
-- [done] Flex layout subset: `display: flex`, row/column,
-  `justify-content`, `align-items`; exact geometry tests and a
-  layout benchmark (`docs/baselines/phase9.md`).
+- [done] Flex and grid layout subsets: `display: flex` (row/column,
+  `justify-content`, `align-items`) and `display: grid` (equal columns,
+  automatic row-major placement); exact geometry tests and a layout
+  benchmark (`docs/baselines/phase9.md`).
 - Additional layout models (grid), images/media, forms, scrolling
   and hit-testing, accessibility tree groundwork.
 - Web API breadth per usage priority; WebAssembly execution via the

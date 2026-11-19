@@ -126,6 +126,21 @@ fn bench_flex_layout(c: &mut Criterion) {
             black_box(list.items.len());
         });
     });
+
+    let grid_html = html.replace(
+        "display: flex;",
+        "display: grid; grid-template-columns: repeat(2, 1fr);",
+    );
+    let grid = rustium_html::parse_document(&grid_html).expect("parse grid");
+    let grid_sheets = rustium_html::stylesheets_from_document(&grid);
+    let grid_styles = rustium_style::recalc(&grid.tree, &grid_sheets);
+    c.bench_function("cpu/layout/grid/4_items", |b| {
+        b.iter(|| {
+            let list =
+                rustium_layout::layout(black_box(&grid.tree), black_box(&grid_styles), VIEWPORT);
+            black_box(list.items.len());
+        });
+    });
 }
 
 fn bench_fragments(c: &mut Criterion) {
