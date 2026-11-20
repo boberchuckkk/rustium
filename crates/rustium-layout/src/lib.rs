@@ -47,6 +47,8 @@
     clippy::cast_sign_loss
 )]
 
+pub mod hit;
+
 pub use rustium_css::Color;
 use rustium_dom::{NodeId, NodeKind, Tree};
 use rustium_style::{AlignItems, ComputedStyle, Display, FlexDirection, JustifyContent, StyleTree};
@@ -144,6 +146,8 @@ pub struct DisplayList {
     pub size: Size,
     /// Paint operations in document order.
     pub items: Vec<DisplayItem>,
+    /// Backend-independent hit-test geometry (ADR-0018).
+    pub hits: hit::HitMap,
 }
 
 /// Lays out a document into a [`DisplayList`].
@@ -171,6 +175,8 @@ pub fn layout_with_images(
         tree,
         styles,
         items: Vec::new(),
+        owners: Vec::new(),
+        current_owner: None,
         bottom: viewport.height,
         images: resolver,
         image_errors: errors,
@@ -188,13 +194,58 @@ pub fn layout_with_images(
         }
         y = builder.layout_block(child, 0.0, y, width);
     }
+    let hits = hit::build_hit_map_from_owners(&builder.items, &builder.owners);
     DisplayList {
         size: Size {
             width,
             height: builder.bottom.max(viewport.height),
         },
         items: builder.items,
+        hits,
     }
+}
+
+/// Lays out a document and returns both the display list and a hit map
+/// (ADR-0018). Uses the same image resolver as [`layout_with_images`].
+#[must_use]
+pub fn layout_with_hits(
+    tree: &Tree,
+    styles: &StyleTree,
+    viewport: Size,
+    resolver: &dyn ImageResolver,
+    errors: &mut Vec<ImageError>,
+) -> (DisplayList, hit::HitMap) {
+    let mut builder = ListBuilder {
+        tree,
+        styles,
+        items: Vec::new(),
+        owners: Vec::new(),
+        current_owner: None,
+        bottom: viewport.height,
+        images: resolver,
+        image_errors: errors,
+    };
+    let width = viewport.width.max(0.0);
+    let mut y = 0.0;
+    for &child in tree.children(tree.document()) {
+        if !tree.is_element(child) || builder.style(child).display == Display::None {
+            continue;
+        }
+        y = builder.layout_block(child, 0.0, y, width);
+    }
+    let hits = hit::build_hit_map_from_owners(&builder.items, &builder.owners);
+    let returned = hits.clone();
+    (
+        DisplayList {
+            size: Size {
+                width,
+                height: builder.bottom.max(viewport.height),
+            },
+            items: builder.items,
+            hits,
+        },
+        returned,
+    )
 }
 
 /// One style-attributed word of inline content.
@@ -253,6 +304,10 @@ struct ListBuilder<'a> {
     tree: &'a Tree,
     styles: &'a StyleTree,
     items: Vec<DisplayItem>,
+    /// DOM node owning each display item (parallel to `items`).
+    owners: Vec<Option<NodeId>>,
+    /// Node whose content is currently being laid out (for text runs).
+    current_owner: Option<NodeId>,
     /// Bottom-most painted content so far (canvas height candidate).
     bottom: f32,
     /// Resolver for `<img>` sources (ADR-0017).
@@ -276,6 +331,7 @@ impl ListBuilder<'_> {
         avail_width: f32,
     ) -> f32 {
         let style = self.style(node).clone();
+        self.current_owner = Some(node);
         // `<img>` is a replaced element: paint its intrinsic pixels and
         // stop (no children are laid out). A failure is reported, never
         // replaced with a silent placeholder (ADR-0017).
@@ -301,6 +357,7 @@ impl ListBuilder<'_> {
                         h: image.height as f32,
                     };
                     self.items.push(DisplayItem::Image { rect, image });
+                    self.owners.push(Some(node));
                     let bottom = y + rect.h + margin.bottom;
                     self.bottom = self.bottom.max(bottom);
                     return bottom;
@@ -333,6 +390,7 @@ impl ListBuilder<'_> {
                 },
                 color: background,
             });
+            self.owners.push(Some(node));
             Some(self.items.len() - 1)
         } else {
             None
@@ -436,6 +494,8 @@ impl ListBuilder<'_> {
             tree: self.tree,
             styles: self.styles,
             items: Vec::new(),
+            owners: Vec::new(),
+            current_owner: None,
             bottom: 0.0,
             images: self.images,
             image_errors: &mut Vec::new(),
@@ -788,6 +848,7 @@ impl ListBuilder<'_> {
                     color: text_run.color,
                     font_size: text_run.font_size,
                 });
+                self.owners.push(self.current_owner);
             }
             top += line.height;
         }
