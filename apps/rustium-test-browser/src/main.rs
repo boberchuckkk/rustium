@@ -10,6 +10,7 @@ use rustium_shell::render_page;
 
 mod window;
 
+#[allow(clippy::too_many_lines)]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -88,6 +89,36 @@ fn main() {
                     .unwrap_or_else(|err| exit_with(&format!("writing {output}: {err}")));
             } else {
                 let _ = std::io::Write::write_all(&mut std::io::stdout(), &response.body);
+            }
+        }
+        Some("hit-test") => {
+            let (input, point) = match (args.get(1), args.get(2), args.get(3)) {
+                (Some(input), Some(x), Some(y)) => {
+                    let x: f32 = x
+                        .parse()
+                        .unwrap_or_else(|_| exit_with("x must be a number"));
+                    let y: f32 = y
+                        .parse()
+                        .unwrap_or_else(|_| exit_with("y must be a number"));
+                    (input.clone(), (x, y))
+                }
+                _ => usage_exit(),
+            };
+            let html = std::fs::read_to_string(&input)
+                .map_err(|err| format!("reading {input}: {err}"))
+                .unwrap_or_else(|err| exit_with(&err));
+            let page = render_page(
+                &html,
+                Size {
+                    width: 800.0,
+                    height: 600.0,
+                },
+            )
+            .map_err(|err| format!("rendering: {err}"))
+            .unwrap_or_else(|err| exit_with(&err));
+            match page.display_list.hits.hit(point.0, point.1) {
+                Some(_node) => println!("hit at ({}, {}): painted element", point.0, point.1),
+                None => println!("hit at ({}, {}): none", point.0, point.1),
             }
         }
         Some("window") => {
@@ -202,6 +233,7 @@ fn usage_exit() -> ! {
     println!("  rustium-test-browser info");
     println!("  rustium-test-browser --version");
     println!("  rustium-test-browser render <input.html> <output.png> [width] [height]");
+    println!("  rustium-test-browser hit-test <input.html> <x> <y>");
     println!("  rustium-test-browser script <input.html> <output.png> [width] [height]");
     println!("  rustium-test-browser window <input.html> [width] [height]");
     println!("  rustium-test-browser fetch <http(s)://url> [output-file]");
