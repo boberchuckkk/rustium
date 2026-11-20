@@ -127,6 +127,27 @@ fn bench_flex_layout(c: &mut Criterion) {
         });
     });
 
+    c.bench_function("cpu/paint/image_4x4", |b| {
+        let image = rustium_image::ImageData::from_rgba(4, 4, vec![200; 64]).expect("image");
+        let mut list = rustium_layout::DisplayList {
+            size: VIEWPORT,
+            items: Vec::new(),
+        };
+        list.items.push(rustium_layout::DisplayItem::Image {
+            rect: rustium_layout::Rect {
+                x: 16.0,
+                y: 16.0,
+                w: 4.0,
+                h: 4.0,
+            },
+            image,
+        });
+        b.iter(|| {
+            let raster = rustium_renderer::Raster::paint(black_box(&list), VIEWPORT);
+            black_box(raster.width());
+        });
+    });
+
     let grid_html = html.replace(
         "display: flex;",
         "display: grid; grid-template-columns: repeat(2, 1fr);",

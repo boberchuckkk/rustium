@@ -4,9 +4,12 @@
 
 use std::fmt::Write as _;
 
-use rustium_layout::Size;
+use rustium_html::{parse_document, stylesheets_from_document};
+use rustium_image::ImageData;
+use rustium_layout::{DisplayItem, ImageError, ImageResolver, Size};
 use rustium_renderer::{GpuRenderer, Raster};
 use rustium_shell::render_page;
+use rustium_style::recalc;
 
 /// The parity viewport (the golden-image viewport).
 const GOLDEN_VIEWPORT: Size = Size {
@@ -113,4 +116,58 @@ fn gpu_parity_synthetic_100_blocks() {
         software.pixels(),
         "GPU pixels differ from software pixels for the synthetic corpus"
     );
+}
+
+/// A deterministic test image: 3x2 RGBA with varied alpha, including a
+/// fully transparent pixel (exercises the integer blend's no-op case).
+fn test_image() -> ImageData {
+    ImageData::from_rgba(
+        3,
+        2,
+        vec![
+            255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 64, 10, 20, 30, 0, 200, 100, 50, 200, 90,
+            80, 70, 255,
+        ],
+    )
+    .expect("test image")
+}
+
+struct FixedImage(ImageData);
+
+impl ImageResolver for FixedImage {
+    fn resolve(&self, _src: &str) -> Result<ImageData, String> {
+        Ok(self.0.clone())
+    }
+}
+
+#[test]
+fn gpu_parity_image_blits() {
+    let html = "<!DOCTYPE html><html><body>\
+        <img src=\"fixed.png\"><p>after image</p></body></html>";
+    let viewport = Size {
+        width: 120.0,
+        height: 80.0,
+    };
+    let parsed = parse_document(html).expect("parse");
+    let sheets = stylesheets_from_document(&parsed);
+    let styles = recalc(&parsed.tree, &sheets);
+    let mut errors = Vec::<ImageError>::new();
+    let list = rustium_layout::layout_with_images(
+        &parsed.tree,
+        &styles,
+        viewport,
+        &FixedImage(test_image()),
+        &mut errors,
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(
+        list.items
+            .iter()
+            .any(|item| matches!(item, DisplayItem::Image { .. })),
+        "the image must reach the display list"
+    );
+    let mut gpu = GpuRenderer::headless().expect("GPU adapter available");
+    let frame = gpu.paint(&list, viewport).expect("gpu paint");
+    let software = Raster::paint(&list, viewport);
+    assert_eq!(frame.pixels, software.pixels(), "image GPU/software parity");
 }

@@ -40,6 +40,7 @@ struct Instance {
 @group(0) @binding(2) var<storage, read> instances : array<Instance>;
 @group(0) @binding(3) var<storage, read> row_items : array<u32>;
 @group(0) @binding(4) var<storage, read> row_offsets : array<u32>;
+@group(0) @binding(5) var image_atlas : texture_2d<u32>;
 
 @compute @workgroup_size(16, 16)
 fn composite(@builtin(global_invocation_id) gid : vec3<u32>) {
@@ -64,8 +65,21 @@ fn composite(@builtin(global_invocation_id) gid : vec3<u32>) {
         let inst = instances[row_items[k]];
         if (px >= inst.x0 && px < inst.x1) {
             var alpha : u32;
+            var src = vec3<u32>(inst.r, inst.g, inst.b);
             if (inst.kind == 0u) {
                 alpha = inst.a;
+            } else if (inst.kind == 2u) {
+                let column = u32(px - inst.x0);
+                let row = u32(py - inst.y0);
+                // Images are mapped by integer pixel from the clipped
+                // instance origin (Raster::draw_image's `x - left`).
+                if (column < inst.r && row < inst.g) {
+                    let texel = textureLoad(image_atlas, vec2<i32>(i32(inst.ax + column), i32(inst.ay + row)), 0);
+                    src = texel.rgb;
+                    alpha = texel.a;
+                } else {
+                    alpha = 0u;
+                }
             } else {
                 let column = u32(px - inst.x0);
                 let row = u32(py - inst.y0);
@@ -75,9 +89,9 @@ fn composite(@builtin(global_invocation_id) gid : vec3<u32>) {
             }
             if (alpha != 0u) {
                 let inv = 255u - alpha;
-                dst.r = (dst.r * inv + inst.r * alpha) / 255u;
-                dst.g = (dst.g * inv + inst.g * alpha) / 255u;
-                dst.b = (dst.b * inv + inst.b * alpha) / 255u;
+                dst.r = (dst.r * inv + src.r * alpha) / 255u;
+                dst.g = (dst.g * inv + src.g * alpha) / 255u;
+                dst.b = (dst.b * inv + src.b * alpha) / 255u;
                 dst.a = max(dst.a, alpha);
             }
         }

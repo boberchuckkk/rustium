@@ -1,0 +1,14 @@
+[package]
+name = "rustium-image"
+description = "PNG decoding into engine-neutral RGBA8 image data."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rustium-core = { workspace = true }
+png = { workspace = true }
+
+[lints]
+workspace = true

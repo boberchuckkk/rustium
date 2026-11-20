@@ -53,6 +53,9 @@ pub enum Error {
     /// Script exceptions are reported here, never silently swallowed.
     #[error("JavaScript error: {0}")]
     Js(String),
+    /// An image decode or conversion failure (Phase 9, ADR-0017).
+    #[error("image error: {0}")]
+    Image(String),
     /// A filesystem or other I/O failure.
     #[error("I/O error: {0}")]
     Io(String),

@@ -2575,6 +2575,7 @@ dependencies = [
  "rustium-css",
  "rustium-dom",
  "rustium-html",
+ "rustium-image",
  "rustium-js",
  "rustium-layout",
  "rustium-network",
@@ -2639,6 +2640,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustium-image"
+version = "0.2.0"
+dependencies = [
+ "png",
+ "rustium-core",
+]
+
+[[package]]
 name = "rustium-integration"
 version = "0.2.0"
 dependencies = [
@@ -2646,6 +2655,7 @@ dependencies = [
  "rustium-css",
  "rustium-dom",
  "rustium-html",
+ "rustium-image",
  "rustium-js",
  "rustium-layout",
  "rustium-network",
@@ -2675,6 +2685,7 @@ dependencies = [
  "rustium-css",
  "rustium-dom",
  "rustium-html",
+ "rustium-image",
  "rustium-style",
  "rustium-text",
 ]
@@ -2708,6 +2719,7 @@ dependencies = [
  "png",
  "pollster",
  "rustium-core",
+ "rustium-image",
  "rustium-layout",
  "rustium-platform",
  "rustium-text",
@@ -2730,6 +2742,7 @@ dependencies = [
  "rustium-css",
  "rustium-dom",
  "rustium-html",
+ "rustium-image",
  "rustium-layout",
  "rustium-renderer",
  "rustium-security",
@@ -2761,6 +2774,8 @@ name = "rustium-test-browser"
 version = "0.2.0"
 dependencies = [
  "rustium-core",
+ "rustium-html",
+ "rustium-image",
  "rustium-layout",
  "rustium-network",
  "rustium-platform",

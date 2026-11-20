@@ -7,6 +7,7 @@ members = [
     "crates/rustium-css",
     "crates/rustium-dom",
     "crates/rustium-html",
+    "crates/rustium-image",
     "crates/rustium-js",
     "crates/rustium-layout",
     "crates/rustium-network",
@@ -48,6 +49,7 @@ rustium-core = { path = "crates/rustium-core" }
 rustium-css = { path = "crates/rustium-css" }
 rustium-dom = { path = "crates/rustium-dom" }
 rustium-html = { path = "crates/rustium-html" }
+rustium-image = { path = "crates/rustium-image" }
 rustium-js = { path = "crates/rustium-js" }
 rustium-layout = { path = "crates/rustium-layout" }
 rustium-network = { path = "crates/rustium-network" }

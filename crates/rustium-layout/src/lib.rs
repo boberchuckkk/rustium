@@ -102,6 +102,39 @@ pub enum DisplayItem {
         /// Font size in CSS pixels.
         font_size: f32,
     },
+    /// A decoded image painted at its rect (Phase 9, ADR-0017).
+    Image {
+        /// Placement rectangle (intrinsic size, unless clipped).
+        rect: Rect,
+        /// The decoded RGBA8 image.
+        image: rustium_image::ImageData,
+    },
+}
+
+/// Resolves an `<img src>` into decoded image data. No automatic
+/// network access: resolvers return `None` for unsupported sources.
+pub trait ImageResolver {
+    /// Resolves `src`; `Err` carries a human-readable reason so the
+    /// caller can report failures instead of painting placeholders.
+    /// # Errors
+    /// Returns `Err` with a human-readable reason when the source is
+    /// unsupported or cannot be decoded.
+    fn resolve(&self, src: &str) -> std::result::Result<rustium_image::ImageData, String>;
+}
+
+impl ImageResolver for () {
+    fn resolve(&self, _src: &str) -> std::result::Result<rustium_image::ImageData, String> {
+        Err("no image resolver configured".to_owned())
+    }
+}
+
+/// An image source that could not be resolved, with its reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageError {
+    /// The offending `src` value.
+    pub src: String,
+    /// Why resolution failed.
+    pub reason: String,
 }
 
 /// The immutable paint snapshot produced by layout (ADR-0005).
@@ -120,11 +153,27 @@ pub struct DisplayList {
 /// content is never silently lost.
 #[must_use]
 pub fn layout(tree: &Tree, styles: &StyleTree, viewport: Size) -> DisplayList {
+    layout_with_images(tree, styles, viewport, &(), &mut Vec::new())
+}
+
+/// Lays out a document, resolving `<img>` elements through `resolver`.
+/// Unresolvable sources are reported in `errors` and leave the element
+/// unpainted (no silent placeholder).
+#[must_use]
+pub fn layout_with_images(
+    tree: &Tree,
+    styles: &StyleTree,
+    viewport: Size,
+    resolver: &dyn ImageResolver,
+    errors: &mut Vec<ImageError>,
+) -> DisplayList {
     let mut builder = ListBuilder {
         tree,
         styles,
         items: Vec::new(),
         bottom: viewport.height,
+        images: resolver,
+        image_errors: errors,
     };
     let width = viewport.width.max(0.0);
     // Lay out the document's element children as stacked blocks; missing
@@ -206,6 +255,10 @@ struct ListBuilder<'a> {
     items: Vec<DisplayItem>,
     /// Bottom-most painted content so far (canvas height candidate).
     bottom: f32,
+    /// Resolver for `<img>` sources (ADR-0017).
+    images: &'a dyn ImageResolver,
+    /// Sink for unresolvable image sources.
+    image_errors: &'a mut Vec<ImageError>,
 }
 
 impl ListBuilder<'_> {
@@ -223,6 +276,38 @@ impl ListBuilder<'_> {
         avail_width: f32,
     ) -> f32 {
         let style = self.style(node).clone();
+        // `<img>` is a replaced element: paint its intrinsic pixels and
+        // stop (no children are laid out). A failure is reported, never
+        // replaced with a silent placeholder (ADR-0017).
+        if self
+            .tree
+            .element(node)
+            .is_some_and(|element| element.local_name == "img")
+        {
+            let src = self.tree.attribute(node, "src").unwrap_or("").to_owned();
+            let result = self.images.resolve(&src);
+            match result {
+                Ok(image) => {
+                    let margin = style.margin;
+                    let x = parent_x + margin.left;
+                    let y = parent_y + margin.top;
+                    // Intrinsic sizes are image dimensions, far inside
+                    // f32's exact-integer range for any decodable PNG.
+                    #[allow(clippy::cast_precision_loss)]
+                    let rect = Rect {
+                        x,
+                        y,
+                        w: image.width as f32,
+                        h: image.height as f32,
+                    };
+                    self.items.push(DisplayItem::Image { rect, image });
+                    let bottom = y + rect.h + margin.bottom;
+                    self.bottom = self.bottom.max(bottom);
+                    return bottom;
+                }
+                Err(reason) => self.image_errors.push(ImageError { src, reason }),
+            }
+        }
         let margin = style.margin;
         let padding = style.padding;
 
@@ -352,6 +437,8 @@ impl ListBuilder<'_> {
             styles: self.styles,
             items: Vec::new(),
             bottom: 0.0,
+            images: self.images,
+            image_errors: &mut Vec::new(),
         };
         scratch.layout_block(node, 0.0, 0.0, avail_width);
         let mut width = 0.0_f32;
@@ -373,6 +460,10 @@ impl ListBuilder<'_> {
                 } => {
                     width = width.max(x + measure(text, *font_size));
                     height = height.max(y + metrics(*font_size).line_height());
+                }
+                DisplayItem::Image { rect, .. } => {
+                    width = width.max(rect.x + rect.w);
+                    height = height.max(rect.y + rect.h);
                 }
             }
         }
@@ -507,7 +598,22 @@ impl ListBuilder<'_> {
                     match child_style.display {
                         Display::None => {}
                         Display::Inline => {
-                            self.collect_inline_children(child, child_style, pieces, pending_space);
+                            if self
+                                .tree
+                                .element(child)
+                                .is_some_and(|element| element.local_name == "img")
+                            {
+                                // Replaced inline element: break the
+                                // line and lay it out in place.
+                                pieces.push(InlinePiece::Block(child));
+                            } else {
+                                self.collect_inline_children(
+                                    child,
+                                    child_style,
+                                    pieces,
+                                    pending_space,
+                                );
+                            }
                         }
                         Display::Block | Display::Flex | Display::Grid => {
                             pieces.push(InlinePiece::Block(child));
@@ -716,7 +822,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 DisplayItem::Text { text, .. } => Some(text.clone()),
-                DisplayItem::Rect { .. } => None,
+                DisplayItem::Rect { .. } | DisplayItem::Image { .. } => None,
             })
             .collect()
     }
@@ -726,7 +832,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 DisplayItem::Text { x, y, text, .. } => Some((text.clone(), *x, *y)),
-                DisplayItem::Rect { .. } => None,
+                DisplayItem::Rect { .. } | DisplayItem::Image { .. } => None,
             })
             .collect()
     }
@@ -837,7 +943,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 DisplayItem::Rect { rect, color } => Some((*rect, *color)),
-                DisplayItem::Text { .. } => None,
+                DisplayItem::Text { .. } | DisplayItem::Image { .. } => None,
             })
             .collect()
     }
@@ -877,7 +983,7 @@ mod tests {
                     font_size,
                     ..
                 } => Some((text.clone(), *color, *font_size)),
-                DisplayItem::Rect { .. } => None,
+                DisplayItem::Rect { .. } | DisplayItem::Image { .. } => None,
             })
             .collect();
         let red = Color {
@@ -904,7 +1010,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 DisplayItem::Text { y, .. } => Some(*y),
-                DisplayItem::Rect { .. } => None,
+                DisplayItem::Rect { .. } | DisplayItem::Image { .. } => None,
             })
             .collect();
         assert!(ys.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.001));
@@ -926,7 +1032,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 DisplayItem::Text { y, .. } => Some(*y),
-                DisplayItem::Rect { .. } => None,
+                DisplayItem::Rect { .. } | DisplayItem::Image { .. } => None,
             })
             .collect();
         assert_eq!(ys.len(), 1);
@@ -945,7 +1051,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 DisplayItem::Text { y, .. } => Some(*y),
-                DisplayItem::Rect { .. } => None,
+                DisplayItem::Rect { .. } | DisplayItem::Image { .. } => None,
             })
             .collect();
         assert!(ys[0] < ys[2]);
@@ -1037,7 +1143,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 DisplayItem::Text { y, .. } => Some(*y),
-                DisplayItem::Rect { .. } => None,
+                DisplayItem::Rect { .. } | DisplayItem::Image { .. } => None,
             })
             .collect();
         assert_eq!(ys.len(), 2);

@@ -52,6 +52,7 @@ and a clear API surface. Crates are versioned in lockstep with the workspace.
 | `rustium-storage`     | HTTP cache, cookies, future site storage                                  | implemented (Phase 7: in-memory HttpCache + CookieJar, ADR-0013) |
 | `rustium-security`    | Origin model, CSP hooks, sandbox boundaries                               | implemented (Phase 7 origin + fetch PEP; Phase 8 CSP PEP and shared origin parser, ADR-0014) |
 | `rustium-platform`    | OS abstraction: threads, timers, filesystem, windowing traits             | implemented (Phase 5: `WindowHost` window boundary trait; winit implementation behind the `winit` feature — ADR-0010) |
+| `rustium-image`       | PNG decoding into neutral RGBA8 image data                                 | implemented (Phase 9: ADR-0017; local/data sources only) |
 | `rustium-js`          | Script runtime behind an abstraction layer: lifecycle, value bridge, host objects | implemented (Phase 6: Boa 0.22, zero unsafe, ADR-0012) |
 | `rustium-webapi`      | Script-visible window/document/element/event subset over the DOM                | implemented (Phase 6: DOM bridge + event dispatch, ADR-0012) |
 | `rustium-shell`       | Engine facade: assembly, page lifecycle, frame scheduling                 | implemented (Phase 1 static render; Phase 6 inline-script path) |
@@ -265,6 +266,8 @@ template. Current records:
 - ADR-0015 — Phase 9 flex layout subset (row/column, justify-content,
   align-items; no wrap/grow/shrink yet).
 - ADR-0016 — Phase 9 grid subset (equal columns, row-major placement).
+- ADR-0017 — Phase 9 PNG images (local/data sources, byte-identical
+  GPU/software blits).
 
 ## 10a. Security documents
 

@@ -18,6 +18,7 @@ criterion = { workspace = true }
 rustium-css = { workspace = true }
 rustium-dom = { workspace = true }
 rustium-html = { workspace = true }
+rustium-image = { workspace = true }
 rustium-layout = { workspace = true }
 rustium-js = { workspace = true }
 rustium-network = { workspace = true }

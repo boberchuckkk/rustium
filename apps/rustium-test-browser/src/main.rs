@@ -6,7 +6,7 @@
 //! separate application outside the engine.
 
 use rustium_layout::Size;
-use rustium_shell::{render_page, render_page_with_scripts};
+use rustium_shell::render_page;
 
 mod window;
 
@@ -149,15 +149,50 @@ fn render_scripted_to_file(
     height: f32,
 ) -> Result<(), String> {
     let html = std::fs::read_to_string(input).map_err(|err| format!("reading {input}: {err}"))?;
-    let page = render_page_with_scripts(&html, Size { width, height })
+    let parsed = rustium_html::parse_document(&html).map_err(|err| err.to_string())?;
+    let csp = {
+        // Reuse the shell's CSP parse by extracting the meta value
+        // through the same public policy type.
+        let mut policy = rustium_security::CspPolicy::default();
+        for node in parsed.tree.descendants(parsed.tree.document()) {
+            if parsed
+                .tree
+                .element(node)
+                .is_some_and(|e| e.local_name == "meta")
+                && parsed
+                    .tree
+                    .attribute(node, "http-equiv")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("content-security-policy"))
+            {
+                policy = rustium_security::CspPolicy::from_meta(
+                    parsed.tree.attribute(node, "content").unwrap_or_default(),
+                );
+                break;
+            }
+        }
+        policy
+    };
+    let resolver = rustium_shell::LocalImageResolver {
+        base_dir: std::path::Path::new(input)
+            .parent()
+            .map(std::path::Path::to_path_buf),
+        csp,
+        document: rustium_security::Origin::parse("http://localhost")
+            .expect("valid diagnostic origin"),
+    };
+    let result = rustium_shell::render_page_with_images(&html, Size { width, height }, &resolver)
         .map_err(|err| format!("rendering: {err}"))?;
+    let page = result.page;
     std::fs::write(output, &page.png).map_err(|err| format!("writing {output}: {err}"))?;
     println!(
-        "{} -> {} ({}x{}) via scripts",
+        "{} -> {} ({}x{}) via scripts + images",
         input, output, page.canvas.width, page.canvas.height
     );
     for error in &page.script_errors {
         println!("  script error: {error}");
+    }
+    for error in &result.image_errors {
+        println!("  image error {}: {}", error.src, error.reason);
     }
     Ok(())
 }

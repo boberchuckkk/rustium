@@ -17,6 +17,7 @@ See MEMORY.md for the philosophy (measure, don't assume).
 | `benches/gpu.rs`    | gpu               | Phase 5 (ADR-0010) | `GpuRenderer::paint` frame time (batch + dispatch + readback) over the shared `cpu.rs` corpus |
 | `benches/js.rs`     | js                | Phase 6 (ADR-0012) | JS eval, eval + host function, eval + host object round-trips |
 | `benches/resource_loading.rs` | resource_loading | Phase 7 (ADR-0013) | Loopback HTTP fetch and cache-hit latency (no external network) |
+| `cpu/paint/image_4x4` (in `cpu.rs`) | cpu | Phase 9 (ADR-0017) | Software image paint over a full canvas |
 | `benches/resource_loading.rs` | resource_loading | Phase 7+ | Fetch pipeline latency/throughput against loopback servers |
 
 ## 2. Rules

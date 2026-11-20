@@ -300,15 +300,16 @@ against the implementation and recorded in the same baseline (one item
 
 ## Phase 9+ — Web platform breadth
 
-Status (2026-11-18, ADR-0015): **first slice done — flex layout**;
-the other bullets below remain future work.
+Status (2026-11-21, ADRs 0015–0017): **flex, grid and PNG image
+slices done**; the remaining bullets below are future work.
 
 - [done] Flex and grid layout subsets: `display: flex` (row/column,
   `justify-content`, `align-items`) and `display: grid` (equal columns,
   automatic row-major placement); exact geometry tests and a layout
   benchmark (`docs/baselines/phase9.md`).
-- Additional layout models (grid), images/media, forms, scrolling
-  and hit-testing, accessibility tree groundwork.
+- [done] Images: `<img>` with local/data-only PNG sources, CSP
+  `img-src`, byte-identical GPU/software blits, `docs/baselines/phase9-images.md`.
+- [future] Grid gaps/spanning, images/media (`srcset`, SVG, animation),
 - Web API breadth per usage priority; WebAssembly execution via the
   `rustium-js` abstraction boundary.
 - Chrome Web Extensions compatibility research and design (per project

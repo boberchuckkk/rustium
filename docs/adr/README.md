@@ -37,3 +37,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0014| Phase 8 security boundaries, CSP subset, fuzzing strategy | Accepted |
 | ADR-0015| Phase 9 flex layout subset                               | Accepted |
 | ADR-0016| Phase 9 grid layout subset (equal columns)               | Accepted |
+| ADR-0017| Phase 9 image support (PNG, local/data only)             | Accepted |

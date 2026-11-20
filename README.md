@@ -59,14 +59,15 @@ cargo run -p rustium-test-browser -- fetch https://example.com/ out.bin
 ## Current status
 
 **Phase 9+ — Web platform breadth** (see [ROADMAP.md](ROADMAP.md)):
-layout slice — **flex and grid** (ADRs 0015/0016) over the existing
-block/inline engine: `display: flex` with row/column, `justify-content`,
-`align-items`; `display: grid` with equal columns and row-major
-placement. Both have exact geometry tests and measurements
-(`docs/baselines/phase9.md`). Security boundaries, CSP, inline scripts
+layout slices — **flex and grid** (ADRs 0015/0016) and **PNG images**
+(ADR-0017) over the existing block/inline engine. `display: flex` with
+row/column, `justify-content`, `align-items`; `display: grid` with equal
+columns and row-major placement; `<img>` with local/data-only sources,
+CSP `img-src` and byte-identical GPU/software blits (`docs/baselines/phase9.md`,
+`docs/baselines/phase9-images.md`). Security boundaries, inline scripts
 and the explicit fetcher from Phases 6–8 remain in place. Grid gaps,
-spanning, images, forms, WebAssembly, extensions and Android are still
-future work.
+`srcset`/SVG/animation, forms, WebAssembly, extensions and Android are
+still future work.
 
 **Engine pipeline:** HTML → DOM → CSS subset → style → layout → display
 list → software raster or GPU compositor, with inline scripts before

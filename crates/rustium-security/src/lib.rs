@@ -197,6 +197,8 @@ pub enum CspDirective {
     Script,
     /// Network requests (`connect-src`, falling back to `default-src`).
     Connect,
+    /// Image sources (`img-src`, falling back to `default-src`).
+    Image,
 }
 
 /// A deliberately small Content Security Policy implementation.
@@ -210,6 +212,7 @@ pub struct CspPolicy {
     default: Option<Vec<CspSource>>,
     script: Option<Vec<CspSource>>,
     connect: Option<Vec<CspSource>>,
+    image: Option<Vec<CspSource>>,
 }
 
 impl CspPolicy {
@@ -229,6 +232,7 @@ impl CspPolicy {
                 "default-src" if policy.default.is_none() => policy.default = Some(sources),
                 "script-src" if policy.script.is_none() => policy.script = Some(sources),
                 "connect-src" if policy.connect.is_none() => policy.connect = Some(sources),
+                "img-src" if policy.image.is_none() => policy.image = Some(sources),
                 _ => {}
             }
         }
@@ -239,6 +243,7 @@ impl CspPolicy {
         match directive {
             CspDirective::Script => self.script.as_deref().or(self.default.as_deref()),
             CspDirective::Connect => self.connect.as_deref().or(self.default.as_deref()),
+            CspDirective::Image => self.image.as_deref().or(self.default.as_deref()),
         }
     }
 
@@ -286,15 +291,11 @@ impl FetchPolicy {
     /// Creates a policy that allows any explicit `http`/`https` fetch
     /// but blocks third-party requests when a top-level origin is set.
     #[must_use]
-    pub const fn new(top_level: Option<Origin>, block_third_party: bool) -> Self {
+    pub fn new(top_level: Option<Origin>, block_third_party: bool) -> Self {
         Self {
             top_level,
             block_third_party,
-            csp: CspPolicy {
-                default: None,
-                script: None,
-                connect: None,
-            },
+            csp: CspPolicy::default(),
         }
     }
 

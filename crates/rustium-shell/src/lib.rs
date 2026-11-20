@@ -21,7 +21,7 @@
 use rustium_core::Result;
 use rustium_dom::{NodeKind, Tree};
 use rustium_layout::{DisplayList, Size};
-use rustium_security::{CspPolicy, Origin};
+use rustium_security::{CspDirective, CspPolicy, Origin};
 use rustium_webapi::{DomPolicy, DomState, ScriptRuntime};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -143,6 +143,94 @@ fn document_origin() -> Origin {
     Origin::parse("http://localhost").expect("valid diagnostic origin")
 }
 
+/// Resolves image sources without any automatic network access
+/// (ADR-0017): `data:image/png;base64,...` and local paths relative to
+/// a base directory. `http(s)` sources are rejected explicitly.
+pub struct LocalImageResolver {
+    /// Directory that relative `src` values are resolved against.
+    pub base_dir: Option<std::path::PathBuf>,
+    /// CSP checked before any decode.
+    pub csp: CspPolicy,
+    /// Document origin used for CSP `'self'` checks.
+    pub document: Origin,
+}
+
+impl LocalImageResolver {
+    fn allowed(&self, src: &str) -> std::result::Result<(), String> {
+        if src.starts_with("data:") {
+            if !self.csp.allows(CspDirective::Image, &self.document, None) {
+                return Err("blocked by CSP: image".to_owned());
+            }
+            return Ok(());
+        }
+        let target = Origin::parse(src).map_err(|error| format!("invalid image URL: {error}"))?;
+        if !self
+            .csp
+            .allows(CspDirective::Image, &self.document, Some(&target))
+        {
+            return Err("blocked by CSP: image".to_owned());
+        }
+        if !target.same_origin(&self.document) {
+            return Err("network images are not fetched automatically".to_owned());
+        }
+        Ok(())
+    }
+}
+
+impl rustium_layout::ImageResolver for LocalImageResolver {
+    fn resolve(&self, src: &str) -> std::result::Result<rustium_image::ImageData, String> {
+        self.allowed(src)?;
+        let bytes = if let Some(payload) = src.strip_prefix("data:image/png;base64,") {
+            decode_base64(payload).map_err(|error| format!("invalid base64 data URL: {error}"))?
+        } else if !src.contains(':') {
+            let path = match &self.base_dir {
+                Some(dir) => dir.join(src),
+                None => std::path::PathBuf::from(src),
+            };
+            std::fs::read(&path).map_err(|error| format!("reading {}: {error}", path.display()))?
+        } else {
+            return Err("unsupported image source scheme".to_owned());
+        };
+        rustium_image::decode_png(&bytes).map_err(|error| error.to_string())
+    }
+}
+
+fn decode_base64(input: &str) -> std::result::Result<Vec<u8>, String> {
+    fn value(byte: u8) -> Option<u8> {
+        match byte {
+            b'A'..=b'Z' => Some(byte - b'A'),
+            b'a'..=b'z' => Some(byte - b'a' + 26),
+            b'0'..=b'9' => Some(byte - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            b'=' => None,
+            _ => Some(255), // validated below
+        }
+    }
+    let mut output = Vec::new();
+    let mut buffer = 0u32;
+    let mut bits = 0u32;
+    for byte in input.bytes().filter(|byte| !byte.is_ascii_whitespace()) {
+        if byte == b'=' {
+            break;
+        }
+        let digit = value(byte)
+            .filter(|value| *value < 64)
+            .ok_or("invalid base64 digit")?;
+        buffer = (buffer << 6) | u32::from(digit);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            // `bits < 8` here, so the shifted value is a byte.
+            #[allow(clippy::cast_possible_truncation)]
+            let byte = (buffer >> bits) as u8;
+            output.push(byte);
+            buffer &= (1u32 << bits) - 1;
+        }
+    }
+    Ok(output)
+}
+
 /// Renders one HTML document through the full pipeline with inline
 /// scripts (Phase 6, ADR-0012), enforcing the document CSP at the
 /// script boundary (Phase 8, ADR-0012/0014).
@@ -189,6 +277,74 @@ pub fn render_page_with_scripts(html: &str, viewport: Size) -> Result<ScriptedPa
         parse_errors: parsed.parse_errors,
         script_errors,
         canvas,
+    })
+}
+
+/// Result of a page render with images (ADR-0017).
+#[derive(Debug, Clone)]
+pub struct ImagePage {
+    /// The regular scripted-page result.
+    pub page: ScriptedPage,
+    /// Image sources that could not be resolved, with reasons.
+    pub image_errors: Vec<rustium_layout::ImageError>,
+}
+
+/// Renders a scripted page and resolves `<img>` sources through
+/// `resolver` (ADR-0017). No automatic network access is performed.
+///
+/// # Errors
+/// Returns [`rustium_core::Error`] for infrastructure failures.
+pub fn render_page_with_images(
+    html: &str,
+    viewport: Size,
+    resolver: &dyn rustium_layout::ImageResolver,
+) -> Result<ImagePage> {
+    let parsed = rustium_html::parse_document(html)?;
+    let state = Rc::new(RefCell::new(DomState::new(parsed.tree.clone())));
+    let csp = document_csp(&parsed.tree);
+    let policy = DomPolicy {
+        document: document_origin(),
+        csp,
+        block_third_party: false,
+    };
+    let mut runtime = ScriptRuntime::with_policy(Rc::clone(&state), policy)?;
+    let mut script_errors = Vec::new();
+    for source in inline_scripts(&parsed.tree)? {
+        if let Err(error) = runtime.execute(&source) {
+            script_errors.push(error.to_string());
+        }
+    }
+    let document = state.borrow().tree.document();
+    let _ = runtime.dispatch_event(document, "load")?;
+    let tree = runtime.tree();
+    let mut parsed_after = parsed.clone();
+    parsed_after.tree = tree.clone();
+    let stylesheets = rustium_html::stylesheets_from_document(&parsed_after);
+    let style_tree = rustium_style::recalc(&tree, &stylesheets);
+    let mut image_errors = Vec::new();
+    let display_list = rustium_layout::layout_with_images(
+        &tree,
+        &style_tree,
+        viewport,
+        resolver,
+        &mut image_errors,
+    );
+    let raster = rustium_renderer::Raster::paint(&display_list, viewport);
+    let png = raster.encode_png()?;
+    #[allow(clippy::cast_precision_loss)]
+    let canvas = Size {
+        width: raster.width() as f32,
+        height: raster.height() as f32,
+    };
+    Ok(ImagePage {
+        page: ScriptedPage {
+            display_list,
+            png,
+            parse_errors: parsed.parse_errors,
+            script_errors,
+            canvas,
+        },
+        image_errors,
     })
 }
 
@@ -316,7 +472,8 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 rustium_layout::DisplayItem::Text { text, x, .. } => Some((text.clone(), *x)),
-                rustium_layout::DisplayItem::Rect { .. } => None,
+                rustium_layout::DisplayItem::Rect { .. }
+                | rustium_layout::DisplayItem::Image { .. } => None,
             })
             .collect();
         assert_eq!(positions.len(), 2);
@@ -345,7 +502,8 @@ mod tests {
                 rustium_layout::DisplayItem::Text { text, x, y, .. } => {
                     Some((text.clone(), *x, *y))
                 }
-                rustium_layout::DisplayItem::Rect { .. } => None,
+                rustium_layout::DisplayItem::Rect { .. }
+                | rustium_layout::DisplayItem::Image { .. } => None,
             })
             .collect();
         assert_eq!(positions.len(), 3);

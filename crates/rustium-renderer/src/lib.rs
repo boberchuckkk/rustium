@@ -192,6 +192,7 @@ impl Raster {
         for item in &list.items {
             match item {
                 DisplayItem::Rect { rect, color } => raster.fill_rect(*rect, *color),
+                DisplayItem::Image { rect, image } => raster.draw_image(*rect, image),
                 DisplayItem::Text {
                     x,
                     y,
@@ -204,6 +205,32 @@ impl Raster {
             }
         }
         raster
+    }
+
+    /// Draws a decoded RGBA8 image with source-over integer blending
+    /// (ADR-0017). Bounds use the same rounding as [`Self::fill_rect`].
+    pub fn draw_image(&mut self, rect: Rect, image: &rustium_image::ImageData) {
+        let left = rect.x.floor().max(0.0) as u32;
+        let top = rect.y.floor().max(0.0) as u32;
+        let right = (rect.x + rect.w).ceil().min(self.width as f32) as u32;
+        let bottom = (rect.y + rect.h).ceil().min(self.height as f32) as u32;
+        for y in top..bottom {
+            for x in left..right {
+                let source_x = x - left;
+                let source_y = y - top;
+                if source_x >= image.width || source_y >= image.height {
+                    continue;
+                }
+                let index = (source_y as usize * image.width as usize + source_x as usize) * 4;
+                let color = Color {
+                    r: image.pixels[index],
+                    g: image.pixels[index + 1],
+                    b: image.pixels[index + 2],
+                    a: image.pixels[index + 3],
+                };
+                self.blend_pixel(i64::from(x), i64::from(y), color);
+            }
+        }
     }
 
     /// Encodes the raster as a PNG image (RGBA, 8-bit).

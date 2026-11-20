@@ -50,6 +50,10 @@ const MIN_BUFFER_BYTES: u64 = 4;
 const CANVAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Uint;
 /// The glyph coverage atlas texture format.
 const ATLAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Uint;
+/// The image atlas texture format (Phase 9, ADR-0017).
+const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Uint;
+/// Instance kind: a decoded image blit from the image atlas.
+const KIND_IMAGE: u32 = 2;
 /// Initial glyph atlas side length in pixels (grows by doubling).
 const ATLAS_INITIAL_SIZE: u32 = 1024;
 /// Maximum timeout when waiting for a readback map (fail loudly after).
@@ -405,6 +409,8 @@ pub struct GpuRenderer<'window> {
     blit_bgl: wgpu::BindGroupLayout,
     /// The glyph coverage atlas.
     atlas: GlyphAtlas,
+    /// The RGBA8 image atlas (rebuilt per frame from `<img>` data).
+    image_atlas: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// The composited canvas texture (recreated when the canvas size
     /// changes) and its binding view.
     canvas: Option<(wgpu::Texture, wgpu::TextureView)>,
@@ -619,6 +625,16 @@ impl<'window> GpuRenderer<'window> {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let composite_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -711,6 +727,7 @@ impl<'window> GpuRenderer<'window> {
             blit_pipeline,
             blit_bgl,
             atlas: GlyphAtlas::new(max_dimension),
+            image_atlas: None,
             canvas: None,
             canvas_size: (0, 0),
             buffers: FrameBuffers::new(),
@@ -741,10 +758,20 @@ impl<'window> GpuRenderer<'window> {
             )));
         }
 
-        // Build instances in document order (rects and per-character
-        // glyphs; the atlas fills in here).
+        // Build instances in document order (rects, per-character glyphs
+        // and image blits; the atlases fill in here).
         let mut instances = Vec::new();
         let mut spans = Vec::new(); // (first_row, last_row) per instance
+        let image_items: Vec<&rustium_image::ImageData> = list
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Image { image, .. } => Some(image),
+                _ => None,
+            })
+            .collect();
+        let placements = self.ensure_image_atlas(&image_items)?;
+        let mut image_index = 0usize;
         for item in &list.items {
             match item {
                 DisplayItem::Rect { rect, color } => {
@@ -769,9 +796,22 @@ impl<'window> GpuRenderer<'window> {
                         &mut spans,
                     )?;
                 }
+                DisplayItem::Image { rect, .. } => {
+                    let (ax, ay) = placements[image_index];
+                    image_index += 1;
+                    Self::image_instance(
+                        rect,
+                        image_items[image_index - 1],
+                        ax,
+                        ay,
+                        canvas_w,
+                        canvas_h,
+                        &mut instances,
+                        &mut spans,
+                    );
+                }
             }
         }
-
         // Scanline buckets: document order is preserved by construction
         // (instances are appended to each row's list in document order).
         let (row_items, row_offsets) = bucket_rows(&spans, canvas_h);
@@ -911,6 +951,7 @@ impl<'window> GpuRenderer<'window> {
         }
         let (_, canvas_view) = self.canvas.as_ref().expect("canvas ensured");
         let (_, atlas_view) = self.atlas.texture.as_ref().expect("atlas ensured");
+        let (_, image_view) = self.image_atlas.as_ref().expect("image atlas ensured");
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rustium-composite-bind-group"),
             layout: &self.composite_bgl,
@@ -947,10 +988,184 @@ impl<'window> GpuRenderer<'window> {
                         size: None,
                     }),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(image_view),
+                },
             ],
         });
         self.buffers.bind_group = Some((generation, group.clone()));
         group
+    }
+
+    /// Rebuilds the RGBA8 image atlas from this frame's images and
+    /// returns each image's slot origin (parallel to `images`). The
+    /// atlas is created once with a 1×1 placeholder when no images are
+    /// present so the bind group always has a valid view.
+    #[allow(clippy::too_many_lines)]
+    fn ensure_image_atlas(
+        &mut self,
+        images: &[&rustium_image::ImageData],
+    ) -> Result<Vec<(u32, u32)>, Error> {
+        if images.is_empty() {
+            if self.image_atlas.is_none() {
+                let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("rustium-image-atlas-empty"),
+                    size: wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: IMAGE_FORMAT,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                });
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &[0, 0, 0, 0],
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(4),
+                        rows_per_image: Some(1),
+                    },
+                    wgpu::Extent3d {
+                        width: 1,
+                        height: 1,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                self.image_atlas = Some((texture, view));
+            }
+            return Ok(Vec::new());
+        }
+
+        // Shelf packing, rebuilt every frame: correct first, and the
+        // number of images in a document is small. Total area bounds the
+        // chosen square side (doubled for headroom).
+        let total: u64 = images
+            .iter()
+            .map(|image| u64::from(image.width) * u64::from(image.height))
+            .sum();
+        let side = (total as f64).sqrt().ceil() as u32 + 4;
+        let max_dimension = self.adapter.limits().max_texture_dimension_2d;
+        if side > max_dimension {
+            return Err(Error::Gpu(format!(
+                "image atlas {side}x{side} exceeds adapter limit {max_dimension}"
+            )));
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rustium-image-atlas"),
+            size: wgpu::Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: IMAGE_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let mut placements = Vec::with_capacity(images.len());
+        let (mut shelf_x, mut shelf_y, mut shelf_h) = (0u32, 0u32, 0u32);
+        for image in images {
+            if shelf_x + image.width > side {
+                shelf_x = 0;
+                shelf_y += shelf_h;
+                shelf_h = 0;
+            }
+            if shelf_y + image.height > side {
+                return Err(Error::Gpu("image atlas overflow".to_owned()));
+            }
+            placements.push((shelf_x, shelf_y));
+            // `write_texture` requires rows aligned to 256 bytes; pad
+            // each row explicitly (never feed uninitialized bytes).
+            let row_bytes = image.width as usize * 4;
+            let padded = row_bytes.div_ceil(256) * 256;
+            let mut upload = vec![0u8; padded * image.height as usize];
+            for row in 0..image.height as usize {
+                upload[row * padded..row * padded + row_bytes]
+                    .copy_from_slice(&image.pixels[row * row_bytes..(row + 1) * row_bytes]);
+            }
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: shelf_x,
+                        y: shelf_y,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &upload,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded as u32),
+                    rows_per_image: Some(image.height),
+                },
+                wgpu::Extent3d {
+                    width: image.width,
+                    height: image.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            shelf_x += image.width;
+            shelf_h = shelf_h.max(image.height);
+        }
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.image_atlas = Some((texture, view));
+        self.buffers.generation += 1;
+        Ok(placements)
+    }
+
+    /// Adds one image instance with the same floor/ceil bounds and
+    /// per-pixel source mapping as [`Raster::draw_image`].
+    #[allow(clippy::too_many_arguments)]
+    fn image_instance(
+        rect: &Rect,
+        image: &rustium_image::ImageData,
+        ax: u32,
+        ay: u32,
+        canvas_w: u32,
+        canvas_h: u32,
+        instances: &mut Vec<Instance>,
+        spans: &mut Vec<(u32, u32)>,
+    ) {
+        let left = rect.x.floor().max(0.0) as u32;
+        let top = rect.y.floor().max(0.0) as u32;
+        let right = (rect.x + rect.w).ceil().min(canvas_w as f32) as u32;
+        let bottom = (rect.y + rect.h).ceil().min(canvas_h as f32) as u32;
+        if left >= right || top >= bottom {
+            return;
+        }
+        instances.push(Instance {
+            x0: left as i32,
+            y0: top as i32,
+            x1: right as i32,
+            y1: bottom as i32,
+            ax,
+            ay,
+            // The shader reads the source RGBA from the image atlas and
+            // uses `r`/`g` as the image's intrinsic bounds.
+            r: image.width,
+            g: image.height,
+            b: 0,
+            a: 0,
+            kind: KIND_IMAGE,
+            pad: 0,
+        });
+        spans.push((top, bottom));
     }
 
     /// Builds one glyph instance per character with ink, walking the pen
