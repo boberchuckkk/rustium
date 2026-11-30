@@ -46,3 +46,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0023| Phase 9 forms groundwork: scripted clicks and value    | Accepted |
 | ADR-0024| Phase 9 querySelectorAll + array value bridge          | Accepted |
 | ADR-0025| Chrome Web Extensions research + scope                 | Proposed |
+| ADR-0026| WebAssembly execution research + scope                | Proposed |
