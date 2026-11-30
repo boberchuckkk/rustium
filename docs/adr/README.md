@@ -39,3 +39,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0016| Phase 9 grid layout subset (equal columns)               | Accepted |
 | ADR-0017| Phase 9 image support (PNG, local/data only)             | Accepted |
 | ADR-0018| Phase 9 hit-testing and scroll model                     | Accepted |
+| ADR-0019| Phase 9 accessibility tree groundwork                   | Accepted |

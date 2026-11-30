@@ -47,6 +47,7 @@
     clippy::cast_sign_loss
 )]
 
+pub mod a11y;
 pub mod hit;
 
 pub use rustium_css::Color;
@@ -252,6 +253,8 @@ pub fn layout_with_hits(
 struct WordToken {
     /// The word in visual order (bidi groundwork applied).
     text: String,
+    /// DOM node owning the word (inline ancestor or containing block).
+    owner: Option<NodeId>,
     /// Text color (inherited or styled).
     color: Color,
     /// Font size in CSS pixels.
@@ -295,6 +298,7 @@ struct LineSlot {
 struct TextRun {
     x_offset: f32,
     text: String,
+    owner: Option<NodeId>,
     color: Color,
     font_size: f32,
 }
@@ -632,7 +636,7 @@ impl ListBuilder<'_> {
     fn collect_inline(&self, node: NodeId, style: &ComputedStyle) -> Vec<InlinePiece> {
         let mut pieces = Vec::new();
         let mut pending_space = false;
-        self.collect_inline_children(node, style, &mut pieces, &mut pending_space);
+        self.collect_inline_children(node, node, style, &mut pieces, &mut pending_space);
         pieces
     }
 
@@ -644,6 +648,7 @@ impl ListBuilder<'_> {
     fn collect_inline_children(
         &self,
         node: NodeId,
+        owner: NodeId,
         style: &ComputedStyle,
         pieces: &mut Vec<InlinePiece>,
         pending_space: &mut bool,
@@ -651,7 +656,7 @@ impl ListBuilder<'_> {
         for &child in self.tree.children(node) {
             match self.tree.kind(child) {
                 NodeKind::Text(text) => {
-                    Self::feed_text(text, style, pieces, pending_space);
+                    Self::feed_text(text, style, Some(owner), pieces, pending_space);
                 }
                 NodeKind::Element(_) => {
                     let child_style = self.style(child);
@@ -668,6 +673,7 @@ impl ListBuilder<'_> {
                                 pieces.push(InlinePiece::Block(child));
                             } else {
                                 self.collect_inline_children(
+                                    child,
                                     child,
                                     child_style,
                                     pieces,
@@ -691,19 +697,20 @@ impl ListBuilder<'_> {
     fn feed_text(
         text: &str,
         style: &ComputedStyle,
+        owner: Option<NodeId>,
         pieces: &mut Vec<InlinePiece>,
         pending_space: &mut bool,
     ) {
         let mut word = String::new();
         for c in text.chars() {
             if c.is_ascii_whitespace() {
-                Self::flush_word(&mut word, style, pieces, pending_space);
+                Self::flush_word(&mut word, style, owner, pieces, pending_space);
                 *pending_space = true;
             } else {
                 word.push(c);
             }
         }
-        Self::flush_word(&mut word, style, pieces, pending_space);
+        Self::flush_word(&mut word, style, owner, pieces, pending_space);
     }
 
     /// Emits `word` (if non-empty) as a token, consuming and recording
@@ -711,6 +718,7 @@ impl ListBuilder<'_> {
     fn flush_word(
         word: &mut String,
         style: &ComputedStyle,
+        owner: Option<NodeId>,
         pieces: &mut Vec<InlinePiece>,
         pending_space: &mut bool,
     ) {
@@ -728,6 +736,7 @@ impl ListBuilder<'_> {
         let line = metrics(font_size);
         pieces.push(InlinePiece::Word(WordToken {
             text,
+            owner,
             color: style.color,
             font_size,
             preceded_by_space,
@@ -834,6 +843,7 @@ impl ListBuilder<'_> {
                         runs.push(TextRun {
                             x_offset: slot.x_offset - slot.space,
                             text: format!("{space_prefix}{}", word.text),
+                            owner: word.owner,
                             color: word.color,
                             font_size: word.font_size,
                         });
@@ -848,7 +858,7 @@ impl ListBuilder<'_> {
                     color: text_run.color,
                     font_size: text_run.font_size,
                 });
-                self.owners.push(self.current_owner);
+                self.owners.push(text_run.owner);
             }
             top += line.height;
         }

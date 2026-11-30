@@ -91,6 +91,45 @@ fn main() {
                 let _ = std::io::Write::write_all(&mut std::io::stdout(), &response.body);
             }
         }
+        Some("a11y") => {
+            let input = match args.get(1) {
+                Some(input) => input.clone(),
+                None => usage_exit(),
+            };
+            let html = std::fs::read_to_string(&input)
+                .map_err(|err| format!("reading {input}: {err}"))
+                .unwrap_or_else(|err| exit_with(&err));
+            let page = render_page(
+                &html,
+                Size {
+                    width: 800.0,
+                    height: 600.0,
+                },
+            )
+            .map_err(|err| format!("rendering: {err}"))
+            .unwrap_or_else(|err| exit_with(&err));
+            let parsed = rustium_html::parse_document(&html).expect("parse");
+            let sheets = rustium_html::stylesheets_from_document(&parsed);
+            let styles = rustium_style::recalc(&parsed.tree, &sheets);
+            let tree = rustium_layout::a11y::build_accessibility_tree(
+                &parsed.tree,
+                &styles,
+                &page.display_list,
+            );
+            for node in &tree.nodes {
+                println!(
+                    "{} level={} name={:?} bounds=({:.0},{:.0},{:.0},{:.0}) children={}",
+                    node.role.as_str(),
+                    node.level,
+                    node.name,
+                    node.bounds.x,
+                    node.bounds.y,
+                    node.bounds.w,
+                    node.bounds.h,
+                    node.children.len()
+                );
+            }
+        }
         Some("hit-test") => {
             let (input, point) = match (args.get(1), args.get(2), args.get(3)) {
                 (Some(input), Some(x), Some(y)) => {
@@ -233,6 +272,7 @@ fn usage_exit() -> ! {
     println!("  rustium-test-browser info");
     println!("  rustium-test-browser --version");
     println!("  rustium-test-browser render <input.html> <output.png> [width] [height]");
+    println!("  rustium-test-browser a11y <input.html>");
     println!("  rustium-test-browser hit-test <input.html> <x> <y>");
     println!("  rustium-test-browser script <input.html> <output.png> [width] [height]");
     println!("  rustium-test-browser window <input.html> [width] [height]");

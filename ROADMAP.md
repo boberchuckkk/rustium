@@ -300,8 +300,9 @@ against the implementation and recorded in the same baseline (one item
 
 ## Phase 9+ — Web platform breadth
 
-Status (2026-11-21, ADRs 0015–0018): **flex, grid, PNG image and
-hit-testing slices done**; the remaining bullets below are future work.
+Status (2026-11-30, ADRs 0015–0019): **flex, grid, PNG images,
+hit-testing and accessibility groundwork slices done**; the remaining
+bullets below are future work.
 
 - [done] Flex and grid layout subsets: `display: flex` (row/column,
   `justify-content`, `align-items`) and `display: grid` (equal columns,
@@ -311,6 +312,8 @@ hit-testing slices done**; the remaining bullets below are future work.
   `img-src`, byte-identical GPU/software blits, `docs/baselines/phase9-images.md`.
 - [done] Hit-testing groundwork: `HitMap` over painted geometry,
   `layout_with_hits`, DOM-node point queries (`docs/baselines/phase9-hit.md`).
+- [done] Accessibility groundwork: derived roles/names/bounds tree
+  from painted geometry (`docs/baselines/phase9-a11y.md`).
 - [future] Grid gaps/spanning, images/media (`srcset`, SVG, animation),
 - Web API breadth per usage priority; WebAssembly execution via the
   `rustium-js` abstraction boundary.

@@ -270,6 +270,8 @@ template. Current records:
   GPU/software blits).
 - ADR-0018 — Phase 9 hit-testing: backend-independent HitMap over
   painted geometry.
+- ADR-0019 — Phase 9 accessibility tree groundwork (roles, names,
+  bounds from painted geometry).
 
 ## 10a. Security documents
 
