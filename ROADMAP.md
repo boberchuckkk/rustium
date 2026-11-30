@@ -322,10 +322,9 @@ work.
 - [future] Images/media (`srcset`, SVG, animation), forms submission/validation,
 - Web API breadth per usage priority; WebAssembly execution via the
   `rustium-js` abstraction boundary.
-- Chrome Web Extensions compatibility research and design (per project
-  goals) — design ADRs before any implementation.
-- Android platform backend (windowing/surface, storage paths) once the
-  desktop engine is stable.
+- [done] Chrome Web Extensions research and design ADR (not implemented)
+  (`docs/adr/0025-chrome-extensions-research.md`).
+- Chrome Web Extensions implementation; Android platform backend once desktop stable.
 
 ## Standing gates (every phase)
 
