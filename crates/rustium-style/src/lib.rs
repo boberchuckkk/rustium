@@ -159,6 +159,8 @@ struct DeclaredValues {
     align_items: Option<AlignItems>,
     grid_columns: Option<GridColumns>,
     gap: Option<Px>,
+    column_span: Option<u32>,
+    row_span: Option<u32>,
 }
 
 /// The fully resolved style of one element.
@@ -190,6 +192,10 @@ pub struct ComputedStyle {
     pub grid_columns: GridColumns,
     /// Gap between flex/grid items in CSS pixels (Phase 9, ADR-0020).
     pub gap: Px,
+    /// `grid-column: span N` (clamped to the column count).
+    pub column_span: u32,
+    /// `grid-row: span N`.
+    pub row_span: u32,
 }
 
 impl Default for ComputedStyle {
@@ -214,6 +220,8 @@ impl ComputedStyle {
             align_items: AlignItems::default(),
             grid_columns: GridColumns::default(),
             gap: 0.0,
+            column_span: 1,
+            row_span: 1,
         }
     }
 }
@@ -384,6 +392,8 @@ fn apply_declaration(declared: &mut DeclaredValues, declaration: &rustium_css::D
         ("background-color", Value::Color(color)) => declared.background_color = Some(*color),
         ("font-size", Value::Length(px)) => declared.font_size = Some(*px),
         ("gap", Value::Length(px)) => declared.gap = Some((*px).max(0.0)),
+        ("grid-column", Value::Integer(span)) => declared.column_span = Some((*span).max(1)),
+        ("grid-row", Value::Integer(span)) => declared.row_span = Some((*span).max(1)),
         ("margin", Value::Box(sides)) => {
             declared.margin = Some(Spacing {
                 top: sides.top,
@@ -635,6 +645,8 @@ fn resolve(declared: DeclaredValues, parent: &ComputedStyle) -> ComputedStyle {
         align_items: declared.align_items.unwrap_or_default(),
         grid_columns: declared.grid_columns.unwrap_or_default(),
         gap: declared.gap.unwrap_or(0.0),
+        column_span: declared.column_span.unwrap_or(1),
+        row_span: declared.row_span.unwrap_or(1),
     }
 }
 
@@ -967,6 +979,24 @@ mod tests {
         assert_eq!(styles.get(span).font_size, 24.0);
         // Backgrounds do not inherit.
         assert_eq!(styles.get(p).background_color, Color::TRANSPARENT);
+    }
+
+    #[test]
+    fn grid_spans_are_resolved() {
+        let mut tree = Tree::new();
+        let node = tree.create_element(
+            "div",
+            vec![rustium_dom::Attribute {
+                prefix: None,
+                name: "class".to_owned(),
+                value: "g".to_owned(),
+            }],
+        );
+        tree.append(tree.document(), node);
+        let sheets = vec![parse_css(".g { grid-column: span 2; grid-row: span 3; }")];
+        let styles = recalc(&tree, &sheets);
+        assert_eq!(styles.get(node).column_span, 2);
+        assert_eq!(styles.get(node).row_span, 3);
     }
 
     #[test]

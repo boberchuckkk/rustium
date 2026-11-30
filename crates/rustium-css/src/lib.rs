@@ -72,6 +72,8 @@ pub enum Value {
     Color(Color),
     /// A length in pixels.
     Length(Px),
+    /// An integer (grid spans in Phase 9).
+    Integer(u32),
     /// Per-side lengths (resolved `margin`/`padding` shorthand).
     Box(Sides<Px>),
     /// Any other identifier (`display` keywords and, later, more).
@@ -386,6 +388,18 @@ fn parse_value(property: &str, text: &str) -> Option<Value> {
         "gap" => {
             let first = text.split_whitespace().next().unwrap_or_default();
             Some(Value::Length(parse_length(first)?))
+        }
+        "grid-column" | "grid-row" => {
+            let ident = text.trim().to_ascii_lowercase();
+            let span = ident
+                .strip_prefix("span ")
+                .and_then(|value| value.trim().parse::<u32>().ok())
+                .unwrap_or(1);
+            if span > 0 {
+                Some(Value::Integer(span))
+            } else {
+                None
+            }
         }
         "font-size" => Some(Value::Length(parse_length(text)?)),
         "display" => {

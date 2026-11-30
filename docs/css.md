@@ -38,7 +38,8 @@ The root element inherits from the initial style, not from nothing:
 | `flex-direction` | no | row | computed = used | `row`, `column` only; `*-reverse` falls back to the initial value (documented). Applies to `display: flex` containers. |
 | `justify-content` | no | flex-start | computed = used | `flex-start`, `center`, `flex-end`, `space-between` on the main axis; other values fall back to the initial value. No effect in column containers yet (auto height means no free main space). |
 | `align-items` | no | stretch | computed = used | `stretch`, `flex-start`, `center`, `flex-end` on the cross axis; `stretch` stretches item background rectangles only (text stays at its natural position — documented limitation). |
-| `grid-template-columns` | no | 1 column | computed = used | Phase 9 subset (ADR-0016): `repeat(N, 1fr)` and N × `1fr` become N equal columns; any other track syntax falls back to one column. No `gap`, spanning, named areas or explicit placement yet. |
+| `grid-template-columns` | no | 1 column | computed = used | Phase 9 subset (ADR-0016): `repeat(N, 1fr)` and N × `1fr` become N equal columns; any other track syntax falls back to one column. |
+| `grid-column`, `grid-row` | no | span 1 | computed = used | Phase 9 (ADR-0021): `span N` only; spans clamp to the column count. No line numbers, named areas or dense packing. |
 | `gap` | no | 0 | computed = used | Phase 9 (ADR-0020): a single absolute `px` length (two-value syntax uses the first token), applied between flex/grid items. No percentages, `column-gap`/`row-gap` longhands or `normal`. |
 
 ## Cascade semantics actually implemented

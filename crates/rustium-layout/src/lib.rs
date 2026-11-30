@@ -467,28 +467,82 @@ impl ListBuilder<'_> {
         let columns = usize::try_from(style.grid_columns.columns()).unwrap_or(usize::MAX);
         let gaps = columns.saturating_sub(1) as f32 * style.gap;
         let column_width = ((content_width - gaps).max(0.0)) / columns as f32;
+        // Sparse auto-placement with an occupancy grid (ADR-0021).
+        // Rows are appended until every item has a free span-shaped
+        // slot; no implicit column creation, no dense packing.
+        let mut occupied: Vec<Vec<bool>> = vec![vec![false; columns]];
+        let mut placements: Vec<(NodeId, usize, usize, usize, usize, Size)> = Vec::new();
+        for &child in &items {
+            let child_style = self.style(child);
+            let col_span = usize::try_from(child_style.column_span)
+                .unwrap_or(usize::MAX)
+                .clamp(1, columns);
+            let row_span = usize::try_from(child_style.row_span)
+                .unwrap_or(usize::MAX)
+                .max(1);
+            let size = self.measure_intrinsic(child, column_width * col_span as f32);
+            let mut placed = None;
+            'search: for row in 0..occupied.len() {
+                for column in 0..=columns.saturating_sub(col_span) {
+                    let fits = (0..row_span).all(|offset| {
+                        let target_row = row + offset;
+                        target_row < occupied.len()
+                            && (column..column + col_span)
+                                .all(|target_column| !occupied[target_row][target_column])
+                    });
+                    if fits {
+                        placed = Some((row, column));
+                        break 'search;
+                    }
+                }
+            }
+            let (row, column) = if let Some(position) = placed {
+                position
+            } else {
+                let row = occupied.len();
+                occupied.resize(row + row_span, vec![false; columns]);
+                (row, 0)
+            };
+            for cells in occupied.iter_mut().skip(row).take(row_span) {
+                for cell in cells.iter_mut().skip(column).take(col_span) {
+                    *cell = true;
+                }
+            }
+            placements.push((child, row, column, col_span, row_span, size));
+        }
+        let rows = occupied.len();
+        let mut row_heights = vec![0.0_f32; rows];
+        // An item contributes its height divided evenly across its
+        // row span (documented simplification, ADR-0021).
+        row_heights.fill(0.0);
+        for (_, row, _, _, row_span, size) in &placements {
+            let share = size.height / *row_span as f32;
+            for offset in 0..*row_span {
+                row_heights[row + offset] = row_heights[row + offset].max(share);
+            }
+        }
         let mut row_y = content_y;
-        for row in items.chunks(columns) {
-            let measured: Vec<(NodeId, Size)> = row
-                .iter()
-                .map(|&child| (child, self.measure_intrinsic(child, column_width)))
-                .collect();
-            let row_height = measured
-                .iter()
-                .map(|(_, size)| size.height)
-                .fold(0.0_f32, f32::max);
-            for (column, (child, _)) in measured.into_iter().enumerate() {
-                let margin = self.style(child).margin;
+        for (height, row_height) in row_heights.iter().enumerate() {
+            if height > 0 {
+                row_y += style.gap;
+            }
+            for (child, item_row, column, col_span, _, _) in &placements {
+                if *item_row != height {
+                    continue;
+                }
+                let margin = self.style(*child).margin;
+                let span_gaps = col_span.saturating_sub(1) as f32 * style.gap;
+                let width = column_width * *col_span as f32 + span_gaps;
                 self.layout_block(
-                    child,
-                    content_x + column as f32 * (column_width + style.gap) - margin.left,
+                    *child,
+                    content_x + *column as f32 * (column_width + style.gap) - margin.left,
                     row_y - margin.top,
-                    column_width + margin.left + margin.right,
+                    width + margin.left + margin.right,
                 );
             }
-            row_y += row_height + style.gap;
+            row_y += *row_height;
         }
-        row_y - if items.is_empty() { 0.0 } else { style.gap }
+        row_y
     }
 
     /// Measures one flex item using real font metrics. Background
@@ -1036,6 +1090,24 @@ mod tests {
         assert_eq!(grid_positions.len(), 3);
         assert_eq!(grid_positions[0].2, grid_positions[1].2);
         assert!(grid_positions[2].2 > grid_positions[0].2);
+    }
+
+    #[test]
+    fn grid_spans_skip_occupied_cells() {
+        let html = "<!DOCTYPE html><html><head><style>\
+            .g { display: grid; grid-template-columns: repeat(3, 1fr); }\
+            #wide { grid-column: span 2; }\
+            </style></head><body><div class=\"g\">\
+            <div id=\"wide\">wide</div><div>B</div><div>C</div><div>D</div>\
+            </div></body></html>";
+        let dl = render(html, (300.0, 200.0));
+        let positions = text_positions(&dl);
+        assert_eq!(positions.len(), 4);
+        // First item occupies columns 1-2; B must move to column 3.
+        assert!(positions[1].1 > positions[0].1);
+        // C and D start a new row, in columns 1 and 2.
+        assert!(positions[2].2 > positions[0].2);
+        assert!(positions[3].1 > positions[2].1);
     }
 
     fn rects(dl: &DisplayList) -> Vec<(Rect, Color)> {

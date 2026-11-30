@@ -273,6 +273,7 @@ template. Current records:
 - ADR-0019 — Phase 9 accessibility tree groundwork (roles, names,
   bounds from painted geometry).
 - ADR-0020 — Phase 9 `gap` support for flex and grid.
+- ADR-0021 — Phase 9 grid item spanning (`grid-column/row: span N`).
 
 ## 10a. Security documents
 

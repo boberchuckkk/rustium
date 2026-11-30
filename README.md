@@ -67,7 +67,8 @@ CSP `img-src` and byte-identical GPU/software blits; backend-independent
 hit-testing over painted geometry (`docs/baselines/phase9.md`,
 `docs/baselines/phase9-images.md`, `docs/baselines/phase9-hit.md`,
 `docs/baselines/phase9-a11y.md`,
-`docs/baselines/phase9-gap.md`). Security boundaries, inline scripts
+`docs/baselines/phase9-gap.md`,
+`docs/baselines/phase9-span.md`). Security boundaries, inline scripts
 and the explicit fetcher from Phases 6–8 remain in place. Grid gaps,
 `srcset`/SVG/animation, forms, WebAssembly, extensions and Android are
 still future work.
