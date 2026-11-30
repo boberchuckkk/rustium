@@ -275,6 +275,7 @@ template. Current records:
 - ADR-0020 — Phase 9 `gap` support for flex and grid.
 - ADR-0021 — Phase 9 grid item spanning (`grid-column/row: span N`).
 - ADR-0022 — Phase 9 Web API: querySelector reuses CSS matching.
+- ADR-0023 — Phase 9 forms groundwork: scripted clicks and value.
 
 ## 10a. Security documents
 

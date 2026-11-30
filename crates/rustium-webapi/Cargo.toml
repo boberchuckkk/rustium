@@ -10,6 +10,7 @@ license.workspace = true
 rustium-core = { workspace = true }
 rustium-css = { workspace = true }
 rustium-dom = { workspace = true }
+rustium-html = { workspace = true }
 rustium-js = { workspace = true }
 rustium-security = { workspace = true }
 rustium-style = { workspace = true }

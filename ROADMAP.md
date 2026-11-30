@@ -300,9 +300,9 @@ against the implementation and recorded in the same baseline (one item
 
 ## Phase 9+ — Web platform breadth
 
-Status (2026-11-30, ADRs 0015–0022): **flex, grid (gap + spanning),
-PNG images, hit-testing, accessibility groundwork, gap and
-`querySelector` slices done**; the remaining bullets below are future
+Status (2026-11-30, ADRs 0015–0023): **flex, grid (gap + spanning),
+PNG images, hit-testing, accessibility groundwork, `querySelector` and
+forms groundwork slices done**; the remaining bullets below are future
 work.
 
 - [done] Flex and grid layout subsets: `display: flex` (row/column,
@@ -318,8 +318,8 @@ work.
 - [done] `gap` for flex and grid (`docs/baselines/phase9-gap.md`).
 - [done] Grid item spanning (`docs/baselines/phase9-span.md`).
 - [done] Web API breadth: `document.querySelector` (`docs/baselines/phase9-webapi.md`).
-- [future] Images/media (`srcset`, SVG, animation), forms, Web API breadth
-  (querySelectorAll, form controls),
+- [done] Forms groundwork: scripted clicks and input value (`docs/baselines/phase9-forms.md`).
+- [future] Images/media (`srcset`, SVG, animation), forms submission/validation,
 - Web API breadth per usage priority; WebAssembly execution via the
   `rustium-js` abstraction boundary.
 - Chrome Web Extensions compatibility research and design (per project

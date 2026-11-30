@@ -2801,6 +2801,7 @@ dependencies = [
  "rustium-core",
  "rustium-css",
  "rustium-dom",
+ "rustium-html",
  "rustium-js",
  "rustium-security",
  "rustium-style",

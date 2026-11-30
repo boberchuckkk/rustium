@@ -70,6 +70,25 @@ fn scripted_fixture_runs_scripts_and_event_handlers() {
 }
 
 #[test]
+fn scripted_click_mutates_dom_and_display_list() {
+    let html = "<!DOCTYPE html><html><body>\
+        <button id=\"go\">Go</button><p id=\"status\">idle</p>\
+        <script>document.getElementById('go').addEventListener('click', function () { \
+            document.getElementById('status').textContent = 'clicked'; \
+        }); document.getElementById('go').click();</script>\
+        </body></html>";
+    let parsed = parse_document(html).expect("parse");
+    let state = Rc::new(RefCell::new(DomState::new(parsed.tree.clone())));
+    let mut runtime = ScriptRuntime::new(state).expect("runtime");
+    for source in scripts(&parsed.tree) {
+        runtime.execute(&source).expect("script");
+    }
+    let tree = runtime.tree();
+    let status = find_by_id(&tree, "status");
+    assert_eq!(text_of(&tree, status), "clicked");
+}
+
+#[test]
 fn script_errors_do_not_stop_later_scripts() {
     let html = "<!DOCTYPE html><html><body>\
         <p id=\"target\">before</p>\

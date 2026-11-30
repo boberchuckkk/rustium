@@ -36,6 +36,11 @@ struct PendingCall {
     type_name: String,
 }
 
+struct PendingClick {
+    target: NodeId,
+    type_name: String,
+}
+
 /// Script-visible DOM state: the tree, its event registry and the
 /// mapping between opaque host-object ids and arena nodes.
 pub struct DomState {
@@ -104,6 +109,8 @@ impl DomState {
 struct DomBridge {
     state: Rc<RefCell<DomState>>,
     pending: Rc<RefCell<Vec<PendingCall>>>,
+    /// Clicks queued by host objects during script execution.
+    clicks: Rc<RefCell<Vec<PendingClick>>>,
     next_key: Cell<u64>,
     handle: HostHandle,
     policy: DomPolicy,
@@ -235,6 +242,24 @@ impl DomBridge {
             return Err(Error::Js("stale DOM node handle".to_owned()));
         };
         match method {
+            "setValue" => {
+                let value = arg_str(args, 0, "value")?;
+                let mut state = self.state.borrow_mut();
+                if let Some(element) = state.tree.element_mut(node) {
+                    if let Some(attribute) =
+                        element.attributes.iter_mut().find(|a| a.name == "value")
+                    {
+                        attribute.value = value;
+                    } else {
+                        element.attributes.push(rustium_dom::Attribute {
+                            prefix: None,
+                            name: "value".to_owned(),
+                            value,
+                        });
+                    }
+                }
+                Ok(Value::Undefined)
+            }
             "getAttribute" => {
                 let name = arg_str(args, 0, "getAttribute")?;
                 Ok(self
@@ -286,6 +311,21 @@ impl DomBridge {
                 let type_name = arg_str(args, 1, "addEventListener")?;
                 Ok(self.register_listener(node, &type_name))
             }
+            "click" => {
+                // Scripted clicks queue an event; the runtime drains
+                // them after the script finishes (ADR-0023).
+                self.clicks.borrow_mut().push(PendingClick {
+                    target: node,
+                    type_name: "click".to_owned(),
+                });
+                Ok(Value::Undefined)
+            }
+            "value" => Ok(self
+                .state
+                .borrow()
+                .tree
+                .attribute(node, "value")
+                .map_or(Value::Null, |value| Value::String(value.to_owned()))),
             "textContent" => {
                 let text = self.collect_text(node);
                 Ok(Value::String(text))
@@ -429,6 +469,7 @@ pub struct ScriptRuntime {
     bridge: Rc<RefCell<DomBridge>>,
     handle: HostHandle,
     pending: Rc<RefCell<Vec<PendingCall>>>,
+    clicks: Rc<RefCell<Vec<PendingClick>>>,
 }
 
 impl fmt::Debug for ScriptRuntime {
@@ -451,8 +492,10 @@ const ELEMENT_METHODS: &[&str] = &[
     "setAttribute",
     "appendChild",
     "addEventListener",
+    "click",
+    "setValue",
 ];
-const ELEMENT_PROPERTIES: &[&str] = &["textContent", "id", "tagName", "className"];
+const ELEMENT_PROPERTIES: &[&str] = &["textContent", "id", "tagName", "className", "value"];
 
 impl ScriptRuntime {
     /// Creates a runtime with `document`, `window.document` and the
@@ -489,10 +532,12 @@ impl ScriptRuntime {
     /// Returns [`Error::Js`] if the host bridge cannot be registered.
     pub fn with_policy(state: Rc<RefCell<DomState>>, policy: DomPolicy) -> Result<Self> {
         let pending = Rc::new(RefCell::new(Vec::new()));
+        let clicks = Rc::new(RefCell::new(Vec::new()));
         let handle = HostHandle::reserve();
         let bridge = Rc::new(RefCell::new(DomBridge {
             state: Rc::clone(&state),
             pending: Rc::clone(&pending),
+            clicks: Rc::clone(&clicks),
             next_key: Cell::new(0),
             handle,
             policy,
@@ -515,6 +560,7 @@ impl ScriptRuntime {
             bridge,
             handle,
             pending,
+            clicks,
         })
     }
 
@@ -537,6 +583,18 @@ impl ScriptRuntime {
             return Err(Error::Js("blocked by CSP: inline script".to_owned()));
         }
         self.runtime.eval(source).map_err(js_to_error)?;
+        // Drain scripted clicks through the real DOM registry (ADR-0023).
+        let mut budget = 32;
+        while budget > 0 {
+            let click = self.clicks.borrow_mut().pop();
+            let Some(click) = click else { break };
+            budget -= 1;
+            self.dispatch_event(click.target, &click.type_name)?;
+        }
+        if budget == 0 && !self.clicks.borrow().is_empty() {
+            self.clicks.borrow_mut().clear();
+            return Err(Error::Js("scripted click limit (32) exceeded".to_owned()));
+        }
         self.runtime.run_jobs().map_err(js_to_error)?;
         Ok(())
     }
@@ -596,6 +654,8 @@ impl Drop for ScriptRuntime {
 
 #[cfg(test)]
 mod tests {
+    use rustium_html::parse_document;
+
     use super::*;
 
     fn document_tree() -> Tree {
@@ -786,6 +846,38 @@ mod tests {
             .eval("document.querySelector('::invalid') === null")
             .expect("null comparison");
         assert_eq!(value, rustium_js::Value::Bool(true));
+    }
+
+    #[test]
+    fn scripted_click_runs_handler_and_sets_input_value() {
+        let html = "<!DOCTYPE html><html><body>\
+            <input id=\"field\" value=\"before\">\
+            <button id=\"go\">Go</button><p id=\"status\">idle</p>\
+            </body></html>";
+        let parsed = parse_document(html).expect("parse");
+        let state = Rc::new(RefCell::new(DomState::new(parsed.tree.clone())));
+        let mut runtime = ScriptRuntime::new(state).expect("runtime");
+        runtime
+            .execute(
+                "var b = document.getElementById('go'); \
+                 b.addEventListener('click', function () { \
+                     document.getElementById('field').setValue('after'); \
+                     document.getElementById('status').textContent = 'clicked'; \
+                 }); \
+                 b.click();",
+            )
+            .expect("script with click");
+        let tree = runtime.tree();
+        let field = tree
+            .descendants(tree.document())
+            .find(|&node| tree.attribute(node, "id") == Some("field"))
+            .expect("field");
+        assert_eq!(tree.attribute(field, "value"), Some("after"));
+        let status = tree
+            .descendants(tree.document())
+            .find(|&node| tree.attribute(node, "id") == Some("status"))
+            .expect("status");
+        assert_eq!(text_of(&tree, status), "clicked");
     }
 
     #[test]
