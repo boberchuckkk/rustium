@@ -42,3 +42,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0019| Phase 9 accessibility tree groundwork                   | Accepted |
 | ADR-0020| Phase 9 gap support for flex and grid                   | Accepted |
 | ADR-0021| Phase 9 grid item spanning                             | Accepted |
+| ADR-0022| Phase 9 Web API: `document.querySelector`              | Accepted |

@@ -8,9 +8,11 @@ license.workspace = true
 
 [dependencies]
 rustium-core = { workspace = true }
+rustium-css = { workspace = true }
 rustium-dom = { workspace = true }
 rustium-js = { workspace = true }
 rustium-security = { workspace = true }
+rustium-style = { workspace = true }
 
 [lints]
 workspace = true

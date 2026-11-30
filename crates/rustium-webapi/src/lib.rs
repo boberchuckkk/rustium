@@ -164,6 +164,28 @@ impl DomBridge {
                         None => Value::Null,
                     });
                 }
+                "querySelector" => {
+                    let text = arg_str(args, 0, "querySelector")?;
+                    let selector = rustium_css::parse_selector(&text);
+                    let found = selector.and_then(|selector| {
+                        let state = self.state.borrow();
+                        let document = state.tree.document();
+                        state.tree.descendants(document).skip(1).find(|&node| {
+                            state.tree.is_element(node)
+                                && rustium_style::selector_matches(&state.tree, node, &selector)
+                        })
+                    });
+                    return Ok(match found {
+                        Some(node) => {
+                            let id = self.state.borrow_mut().handle_of(node);
+                            Value::HostObject {
+                                handle: self.handle,
+                                id,
+                            }
+                        }
+                        None => Value::Null,
+                    });
+                }
                 "createElement" => {
                     let tag = arg_str(args, 0, "createElement")?;
                     let node = self
@@ -418,6 +440,7 @@ impl fmt::Debug for ScriptRuntime {
 /// The host-object surface registered for the document bridge.
 const DOCUMENT_METHODS: &[&str] = &[
     "getElementById",
+    "querySelector",
     "createElement",
     "body",
     "addEventListener",
@@ -749,9 +772,28 @@ mod tests {
     }
 
     #[test]
+    fn query_selector_matches_css_selectors() {
+        let mut runtime = runtime();
+        runtime
+            .execute("document.querySelector('#target').textContent = 'selected by class';")
+            .expect("querySelector script");
+        let tree = runtime.tree();
+        let target = find_target(&tree);
+        assert_eq!(text_of(&tree, target), "selected by class");
+        // An unsupported selector returns null, never a fake element.
+        let value = runtime
+            .runtime
+            .eval("document.querySelector('::invalid') === null")
+            .expect("null comparison");
+        assert_eq!(value, rustium_js::Value::Bool(true));
+    }
+
+    #[test]
     fn unknown_method_fails_loudly() {
         let mut runtime = runtime();
-        let error = runtime.execute("document.querySelector('x')").unwrap_err();
+        let error = runtime
+            .execute("document.getElementsByName('x')")
+            .unwrap_err();
         assert_ne!(error.to_string(), "");
     }
 }

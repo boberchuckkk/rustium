@@ -2799,9 +2799,11 @@ name = "rustium-webapi"
 version = "0.2.0"
 dependencies = [
  "rustium-core",
+ "rustium-css",
  "rustium-dom",
  "rustium-js",
  "rustium-security",
+ "rustium-style",
 ]
 
 [[package]]

@@ -54,7 +54,7 @@ and a clear API surface. Crates are versioned in lockstep with the workspace.
 | `rustium-platform`    | OS abstraction: threads, timers, filesystem, windowing traits             | implemented (Phase 5: `WindowHost` window boundary trait; winit implementation behind the `winit` feature — ADR-0010) |
 | `rustium-image`       | PNG decoding into neutral RGBA8 image data                                 | implemented (Phase 9: ADR-0017; local/data sources only) |
 | `rustium-js`          | Script runtime behind an abstraction layer: lifecycle, value bridge, host objects | implemented (Phase 6: Boa 0.22, zero unsafe, ADR-0012) |
-| `rustium-webapi`      | Script-visible window/document/element/event subset over the DOM                | implemented (Phase 6: DOM bridge + event dispatch, ADR-0012) |
+| `rustium-webapi`      | Script-visible window/document/element/event subset over the DOM                | implemented (Phase 6 DOM bridge + events; Phase 9 querySelector, ADR-0022) |
 | `rustium-shell`       | Engine facade: assembly, page lifecycle, frame scheduling                 | implemented (Phase 1 static render; Phase 6 inline-script path) |
 | `rustium-test-browser`| Diagnostic binary (not a browser UI)                                      | implemented (render, script, window commands) |
 | `rustium-bench`       | Benchmarks: startup, memory, CPU, rendering, resource loading             | implemented (startup + Phase 1/2/4 CPU + Phase 5 GPU + Phase 6 JS) |
@@ -87,7 +87,7 @@ data-flow edges (implemented incrementally as crates gain content):
         │                  │              measurement;            trait; winit behind
         │                  │              ADR-0009)                 a feature; ADR-0010)
         ▼                  │
-  rustium-js ───▶ rustium-webapi
+  rustium-js ───▶ rustium-webapi ───▶ rustium-dom (events)
   rustium-network ◀─── rustium-storage (implements CacheStore)
   rustium-security (consulted by network, dom, webapi, js)
                     ┌──────────────┴─────────────┐
@@ -274,6 +274,7 @@ template. Current records:
   bounds from painted geometry).
 - ADR-0020 — Phase 9 `gap` support for flex and grid.
 - ADR-0021 — Phase 9 grid item spanning (`grid-column/row: span N`).
+- ADR-0022 — Phase 9 Web API: querySelector reuses CSS matching.
 
 ## 10a. Security documents
 
