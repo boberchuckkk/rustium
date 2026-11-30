@@ -465,7 +465,8 @@ impl ListBuilder<'_> {
             })
             .collect();
         let columns = usize::try_from(style.grid_columns.columns()).unwrap_or(usize::MAX);
-        let column_width = content_width / columns as f32;
+        let gaps = columns.saturating_sub(1) as f32 * style.gap;
+        let column_width = ((content_width - gaps).max(0.0)) / columns as f32;
         let mut row_y = content_y;
         for row in items.chunks(columns) {
             let measured: Vec<(NodeId, Size)> = row
@@ -480,14 +481,14 @@ impl ListBuilder<'_> {
                 let margin = self.style(child).margin;
                 self.layout_block(
                     child,
-                    content_x + column as f32 * column_width - margin.left,
+                    content_x + column as f32 * (column_width + style.gap) - margin.left,
                     row_y - margin.top,
                     column_width + margin.left + margin.right,
                 );
             }
-            row_y += row_height;
+            row_y += row_height + style.gap;
         }
-        row_y
+        row_y - if items.is_empty() { 0.0 } else { style.gap }
     }
 
     /// Measures one flex item using real font metrics. Background
@@ -575,8 +576,9 @@ impl ListBuilder<'_> {
         // A column container has auto height, so it has no free main
         // space to distribute; justify-content is a no-op there.
         let container_main = if column { main_total } else { content_width };
-        let free = (container_main - main_total).max(0.0);
-        let gap = if style.justify_content == JustifyContent::SpaceBetween && measured.len() > 1 {
+        let gaps = measured.len().saturating_sub(1) as f32 * style.gap;
+        let free = (container_main - main_total - gaps).max(0.0);
+        let extra = if style.justify_content == JustifyContent::SpaceBetween && measured.len() > 1 {
             free / (measured.len() - 1) as f32
         } else {
             0.0
@@ -619,7 +621,7 @@ impl ListBuilder<'_> {
                     }
                 }
             }
-            cursor += if column { size.height } else { size.width } + gap;
+            cursor += if column { size.height } else { size.width } + style.gap + extra;
         }
         if column {
             content_y + cursor
@@ -1007,6 +1009,33 @@ mod tests {
         assert_eq!(positions[0].2, positions[1].2);
         assert_eq!(positions[1].2, positions[2].2);
         assert!(positions[0].1 < positions[1].1 && positions[1].1 < positions[2].1);
+    }
+
+    #[test]
+    fn gap_separates_flex_and_grid_items() {
+        let flex = render(
+            &flex_html("gap: 12px; justify-content: flex-start;"),
+            (400.0, 100.0),
+        );
+        let positions = text_positions(&flex);
+        assert_eq!(positions.len(), 3);
+        let delta = positions[1].1 - positions[0].1;
+        assert!(
+            delta > 12.0,
+            "gap must add space between flex items: {delta}"
+        );
+
+        let grid = render(
+            "<!DOCTYPE html><html><head><style>\
+             .g { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }\
+             </style></head><body><div class=\"g\">\
+             <div>A</div><div>B</div><div>C</div></div></body></html>",
+            (300.0, 200.0),
+        );
+        let grid_positions = text_positions(&grid);
+        assert_eq!(grid_positions.len(), 3);
+        assert_eq!(grid_positions[0].2, grid_positions[1].2);
+        assert!(grid_positions[2].2 > grid_positions[0].2);
     }
 
     fn rects(dl: &DisplayList) -> Vec<(Rect, Color)> {

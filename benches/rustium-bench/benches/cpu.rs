@@ -127,6 +127,21 @@ fn bench_flex_layout(c: &mut Criterion) {
         });
     });
 
+    let gap_html = "<!DOCTYPE html><html><head><style>\
+        .row { display: flex; gap: 8px; justify-content: space-between; }\
+        </style></head><body><div class=\"row\"><div>one</div><div>two</div>\
+        <div>three</div><div>four</div></div></body></html>";
+    let gap = rustium_html::parse_document(gap_html).expect("parse gap");
+    let gap_sheets = rustium_html::stylesheets_from_document(&gap);
+    let gap_styles = rustium_style::recalc(&gap.tree, &gap_sheets);
+    c.bench_function("cpu/layout/flex_gap/4_items", |b| {
+        b.iter(|| {
+            let list =
+                rustium_layout::layout(black_box(&gap.tree), black_box(&gap_styles), VIEWPORT);
+            black_box(list.items.len());
+        });
+    });
+
     c.bench_function("cpu/paint/image_4x4", |b| {
         let image = rustium_image::ImageData::from_rgba(4, 4, vec![200; 64]).expect("image");
         let mut list = rustium_layout::DisplayList {

@@ -383,6 +383,10 @@ fn parse_value(property: &str, text: &str) -> Option<Value> {
             Some(Value::Box(value))
         }
         "color" | "background-color" => Some(Value::Color(parse_color(text)?)),
+        "gap" => {
+            let first = text.split_whitespace().next().unwrap_or_default();
+            Some(Value::Length(parse_length(first)?))
+        }
         "font-size" => Some(Value::Length(parse_length(text)?)),
         "display" => {
             let ident = text.trim().to_ascii_lowercase();

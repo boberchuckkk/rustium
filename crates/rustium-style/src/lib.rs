@@ -158,6 +158,7 @@ struct DeclaredValues {
     justify_content: Option<JustifyContent>,
     align_items: Option<AlignItems>,
     grid_columns: Option<GridColumns>,
+    gap: Option<Px>,
 }
 
 /// The fully resolved style of one element.
@@ -187,6 +188,8 @@ pub struct ComputedStyle {
     pub align_items: AlignItems,
     /// Equal-column grid template. Not inherited; initial: 1 column.
     pub grid_columns: GridColumns,
+    /// Gap between flex/grid items in CSS pixels (Phase 9, ADR-0020).
+    pub gap: Px,
 }
 
 impl Default for ComputedStyle {
@@ -210,6 +213,7 @@ impl ComputedStyle {
             justify_content: JustifyContent::default(),
             align_items: AlignItems::default(),
             grid_columns: GridColumns::default(),
+            gap: 0.0,
         }
     }
 }
@@ -379,6 +383,7 @@ fn apply_declaration(declared: &mut DeclaredValues, declaration: &rustium_css::D
         ("color", Value::Color(color)) => declared.color = Some(*color),
         ("background-color", Value::Color(color)) => declared.background_color = Some(*color),
         ("font-size", Value::Length(px)) => declared.font_size = Some(*px),
+        ("gap", Value::Length(px)) => declared.gap = Some((*px).max(0.0)),
         ("margin", Value::Box(sides)) => {
             declared.margin = Some(Spacing {
                 top: sides.top,
@@ -629,6 +634,7 @@ fn resolve(declared: DeclaredValues, parent: &ComputedStyle) -> ComputedStyle {
         justify_content: declared.justify_content.unwrap_or_default(),
         align_items: declared.align_items.unwrap_or_default(),
         grid_columns: declared.grid_columns.unwrap_or_default(),
+        gap: declared.gap.unwrap_or(0.0),
     }
 }
 
@@ -961,6 +967,23 @@ mod tests {
         assert_eq!(styles.get(span).font_size, 24.0);
         // Backgrounds do not inherit.
         assert_eq!(styles.get(p).background_color, Color::TRANSPARENT);
+    }
+
+    #[test]
+    fn gap_is_resolved_as_a_length() {
+        let mut tree = Tree::new();
+        let node = tree.create_element(
+            "div",
+            vec![rustium_dom::Attribute {
+                prefix: None,
+                name: "class".to_owned(),
+                value: "g".to_owned(),
+            }],
+        );
+        tree.append(tree.document(), node);
+        let sheets = vec![parse_css(".g { gap: 8px; }")];
+        let styles = recalc(&tree, &sheets);
+        assert_eq!(styles.get(node).gap, 8.0);
     }
 
     #[test]

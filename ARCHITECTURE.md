@@ -272,6 +272,7 @@ template. Current records:
   painted geometry.
 - ADR-0019 — Phase 9 accessibility tree groundwork (roles, names,
   bounds from painted geometry).
+- ADR-0020 — Phase 9 `gap` support for flex and grid.
 
 ## 10a. Security documents
 

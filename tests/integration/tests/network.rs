@@ -39,6 +39,7 @@ impl Loopback {
                         // Read the complete request header before
                         // responding: a premature close makes hyper's
                         // client report SendRequest errors under load.
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                         let mut request = Vec::new();
                         let mut buffer = [0u8; 1024];
                         while !request.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -54,6 +55,8 @@ impl Loopback {
                             body
                         );
                         let _ = stream.write_all(response.as_bytes());
+                        let _ = stream.flush();
+                        let _ = stream.shutdown(std::net::Shutdown::Write);
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(2));
