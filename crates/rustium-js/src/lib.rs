@@ -81,6 +81,8 @@ pub enum Value {
         /// An opaque object id the bridge interprets (e.g. a DOM node).
         id: u64,
     },
+    /// An array value at the boundary (e.g. `querySelectorAll`).
+    Array(Vec<Value>),
 }
 
 impl Value {
@@ -178,6 +180,10 @@ fn to_boa(value: &Value, context: &mut Context) -> BoaValue {
         Value::Number(value) => BoaValue::from(*value),
         Value::String(value) => BoaValue::from(JsString::from(value.as_str())),
         Value::HostObject { handle, id } => create_host_object(*handle, *id, context),
+        Value::Array(items) => {
+            let values: Vec<BoaValue> = items.iter().map(|item| to_boa(item, context)).collect();
+            boa_engine::object::builtins::JsArray::from_iter(values, context).into()
+        }
     }
 }
 

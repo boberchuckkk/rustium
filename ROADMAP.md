@@ -317,7 +317,7 @@ work.
   from painted geometry (`docs/baselines/phase9-a11y.md`).
 - [done] `gap` for flex and grid (`docs/baselines/phase9-gap.md`).
 - [done] Grid item spanning (`docs/baselines/phase9-span.md`).
-- [done] Web API breadth: `document.querySelector` (`docs/baselines/phase9-webapi.md`).
+- [done] Web API breadth: `document.querySelector`, `querySelectorAll` (`docs/baselines/phase9-webapi.md`, `docs/baselines/phase9-selector-all.md`).
 - [done] Forms groundwork: scripted clicks and input value (`docs/baselines/phase9-forms.md`).
 - [future] Images/media (`srcset`, SVG, animation), forms submission/validation,
 - Web API breadth per usage priority; WebAssembly execution via the

@@ -193,6 +193,37 @@ impl DomBridge {
                         None => Value::Null,
                     });
                 }
+                "querySelectorAll" => {
+                    let text = arg_str(args, 0, "querySelectorAll")?;
+                    let found: Vec<Value> = rustium_css::parse_selector(&text)
+                        .map(|selector| {
+                            let mut matches = Vec::new();
+                            let state = self.state.borrow();
+                            let document = state.tree.document();
+                            for node in state.tree.descendants(document).skip(1) {
+                                if state.tree.is_element(node)
+                                    && rustium_style::selector_matches(&state.tree, node, &selector)
+                                {
+                                    matches.push(node);
+                                }
+                            }
+                            // assign host ids (need &mut)
+                            drop(state);
+                            let mut state = self.state.borrow_mut();
+                            matches
+                                .into_iter()
+                                .map(|node| {
+                                    let id = state.handle_of(node);
+                                    Value::HostObject {
+                                        handle: self.handle,
+                                        id,
+                                    }
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    return Ok(Value::Array(found));
+                }
                 "createElement" => {
                     let tag = arg_str(args, 0, "createElement")?;
                     let node = self
@@ -482,6 +513,7 @@ impl fmt::Debug for ScriptRuntime {
 const DOCUMENT_METHODS: &[&str] = &[
     "getElementById",
     "querySelector",
+    "querySelectorAll",
     "createElement",
     "body",
     "addEventListener",
@@ -878,6 +910,33 @@ mod tests {
             .find(|&node| tree.attribute(node, "id") == Some("status"))
             .expect("status");
         assert_eq!(text_of(&tree, status), "clicked");
+    }
+
+    #[test]
+    fn query_selector_all_returns_all_matches_in_order() {
+        let html = "<!DOCTYPE html><html><body>\
+            <p class=\"item\">1</p><p class=\"item\">2</p><span class=\"item\">3</span>\
+            </body></html>";
+        let parsed = parse_document(html).expect("parse");
+        let state = Rc::new(RefCell::new(DomState::new(parsed.tree.clone())));
+        let mut runtime = ScriptRuntime::new(state).expect("runtime");
+        let value = runtime
+            .runtime
+            .eval("document.querySelectorAll('.item').length")
+            .expect("querySelectorAll length");
+        assert_eq!(value, rustium_js::Value::Number(3.0));
+        runtime
+            .execute("document.querySelectorAll('p.item')[1].textContent = 'two';")
+            .expect("script");
+        let tree = runtime.tree();
+        let texts: Vec<String> = tree
+            .descendants(tree.document())
+            .filter_map(|node| match tree.kind(node) {
+                rustium_dom::NodeKind::Text(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|text| text == "two"));
     }
 
     #[test]

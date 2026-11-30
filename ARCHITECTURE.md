@@ -276,6 +276,7 @@ template. Current records:
 - ADR-0021 — Phase 9 grid item spanning (`grid-column/row: span N`).
 - ADR-0022 — Phase 9 Web API: querySelector reuses CSS matching.
 - ADR-0023 — Phase 9 forms groundwork: scripted clicks and value.
+- ADR-0024 — Phase 9 querySelectorAll + array value bridge.
 
 ## 10a. Security documents
 
