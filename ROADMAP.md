@@ -319,6 +319,7 @@ work.
 - [done] Grid item spanning (`docs/baselines/phase9-span.md`).
 - [done] Web API breadth: `document.querySelector`, `querySelectorAll` (`docs/baselines/phase9-webapi.md`, `docs/baselines/phase9-selector-all.md`).
 - [done] Forms groundwork: scripted clicks and input value (`docs/baselines/phase9-forms.md`).
+- [done] Persistent PageSession + pointer input in `window` (`docs/baselines/phase9-session.md`).
 - [future] Images/media (`srcset`, SVG, animation), forms submission/validation,
 - Web API breadth per usage priority; WebAssembly execution via the
   `rustium-js` abstraction boundary.

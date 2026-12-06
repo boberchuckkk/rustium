@@ -1,0 +1,206 @@
+//! Persistent page session for application consumers (ADR-0027).
+//!
+//! One `PageSession` owns one `ScriptRuntime` for the lifetime of the
+//! page. Scripts run once; input events dispatch through the live DOM
+//! and repaint without re-running them.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use rustium_core::Result;
+use rustium_dom::NodeId;
+use rustium_html::ParsedDocument;
+use rustium_layout::{DisplayList, Size};
+use rustium_webapi::{DomPolicy, DomState, ScriptRuntime};
+
+use crate::{ScriptedPage, document_csp, document_origin, inline_scripts};
+
+/// A live page with a persistent script runtime and painted snapshot.
+pub struct PageSession {
+    state: Rc<RefCell<DomState>>,
+    runtime: ScriptRuntime,
+    template_contents: std::collections::HashMap<rustium_dom::NodeId, rustium_dom::NodeId>,
+    script_errors: Vec<String>,
+    parse_errors: Vec<String>,
+    page: ScriptedPage,
+}
+
+impl std::fmt::Debug for PageSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PageSession")
+            .field("script_errors", &self.script_errors.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PageSession {
+    /// Parses `html`, runs inline scripts once and paints at `viewport`.
+    ///
+    /// # Errors
+    /// Returns [`rustium_core::Error`] for infrastructure failures
+    /// (parse, external scripts, PNG encoding).
+    pub fn new(html: &str, viewport: Size) -> Result<Self> {
+        let parsed = rustium_html::parse_document(html)?;
+        let state = Rc::new(RefCell::new(DomState::new(parsed.tree.clone())));
+        let policy = DomPolicy {
+            document: document_origin(),
+            csp: document_csp(&parsed.tree),
+            block_third_party: false,
+        };
+        let mut runtime = ScriptRuntime::with_policy(Rc::clone(&state), policy)?;
+        let mut script_errors = Vec::new();
+        for source in inline_scripts(&parsed.tree)? {
+            if let Err(error) = runtime.execute(&source) {
+                script_errors.push(error.to_string());
+            }
+        }
+        let document = state.borrow().tree.document();
+        let _ = runtime.dispatch_event(document, "load")?;
+        let template_contents = parsed.template_contents.clone();
+        let page = Self::repaint_page(&runtime, &template_contents, viewport)?;
+        Ok(Self {
+            state,
+            runtime,
+            template_contents,
+            script_errors,
+            parse_errors: parsed.parse_errors,
+            page,
+        })
+    }
+
+    /// Returns the underlying DOM state (for diagnostics/tests).
+    #[must_use]
+    pub const fn state(&self) -> &Rc<RefCell<DomState>> {
+        &self.state
+    }
+
+    /// Returns the current script errors (from page load).
+    #[must_use]
+    pub fn script_errors(&self) -> &[String] {
+        &self.script_errors
+    }
+
+    /// Returns the current parse errors.
+    #[must_use]
+    pub fn parse_errors(&self) -> &[String] {
+        &self.parse_errors
+    }
+
+    /// Returns the current painted snapshot.
+    #[must_use]
+    pub const fn page(&self) -> &ScriptedPage {
+        &self.page
+    }
+
+    fn repaint_page(
+        runtime: &ScriptRuntime,
+        template_contents: &std::collections::HashMap<rustium_dom::NodeId, rustium_dom::NodeId>,
+        viewport: Size,
+    ) -> Result<ScriptedPage> {
+        let tree = runtime.tree();
+        let parsed_after = ParsedDocument {
+            tree: tree.clone(),
+            parse_errors: Vec::new(),
+            template_contents: template_contents.clone(),
+        };
+        let stylesheets = rustium_html::stylesheets_from_document(&parsed_after);
+        let style_tree = rustium_style::recalc(&tree, &stylesheets);
+        let display_list = rustium_layout::layout(&tree, &style_tree, viewport);
+        let raster = rustium_renderer::Raster::paint(&display_list, viewport);
+        let png = raster.encode_png()?;
+        #[allow(clippy::cast_precision_loss)]
+        let canvas = Size {
+            width: raster.width() as f32,
+            height: raster.height() as f32,
+        };
+        Ok(ScriptedPage {
+            display_list,
+            png,
+            parse_errors: Vec::new(),
+            script_errors: Vec::new(),
+            canvas,
+        })
+    }
+
+    /// Recomputes styles/layout/paint from the current DOM without
+    /// re-running scripts (ADR-0027).
+    ///
+    /// # Errors
+    /// Returns [`rustium_core::Error`] if painting/PNG encoding fails.
+    pub fn repaint(&mut self, viewport: Size) -> Result<&ScriptedPage> {
+        self.page = Self::repaint_page(&self.runtime, &self.template_contents, viewport)?;
+        Ok(&self.page)
+    }
+
+    /// Hit-tests `(x, y)` against the painted snapshot and dispatches
+    /// a DOM `click` on the resolved node, then repaints. Returns the
+    /// hit node, or `None` when the point missed all painted geometry.
+    ///
+    /// # Errors
+    /// Returns [`rustium_core::Error`] on event/listener failure.
+    pub fn click_at(&mut self, x: f32, y: f32, viewport: Size) -> Result<Option<NodeId>> {
+        let Some(node) = self.page.display_list.hits.hit(x, y) else {
+            return Ok(None);
+        };
+        self.runtime.dispatch_event(node, "click")?;
+        self.repaint(viewport)?;
+        Ok(Some(node))
+    }
+
+    /// Returns the current display list (for the renderer).
+    #[must_use]
+    pub const fn display_list(&self) -> &DisplayList {
+        &self.page.display_list
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn click_dispatches_to_script_listener_and_repaints() {
+        let html = "<!DOCTYPE html><html><head><style>\
+            button { background-color: rgb(255, 0, 0); }</style></head><body>\
+            <button>Go</button><p id=\"status\">idle</p>\
+            <script>document.querySelector('button').addEventListener('click', function () { \
+                document.getElementById('status').textContent = 'clicked'; \
+            });</script></body></html>";
+        let viewport = Size {
+            width: 300.0,
+            height: 200.0,
+        };
+        let mut session = PageSession::new(html, viewport).expect("session");
+        let rect = session
+            .page
+            .display_list
+            .hits
+            .rects
+            .iter()
+            .find(|rect| {
+                session
+                    .state
+                    .borrow()
+                    .tree
+                    .element(rect.node)
+                    .is_some_and(|element| element.local_name == "button")
+            })
+            .copied()
+            .expect("button rect");
+        let hit = session
+            .click_at(rect.x + 1.0, rect.y + 1.0, viewport)
+            .expect("click");
+        assert!(hit.is_some());
+        let texts: Vec<String> = session
+            .page
+            .display_list
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                rustium_layout::DisplayItem::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.iter().any(|text| text == "clicked"));
+    }
+}

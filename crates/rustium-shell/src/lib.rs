@@ -18,6 +18,8 @@
 //! (parse → stylesheets → style recalc → layout → paint) for a static
 //! document. Incremental updates and scripting come later.
 
+pub mod session;
+
 use rustium_core::Result;
 use rustium_dom::{NodeKind, Tree};
 use rustium_layout::{DisplayList, Size};
@@ -25,6 +27,8 @@ use rustium_security::{CspDirective, CspPolicy, Origin};
 use rustium_webapi::{DomPolicy, DomState, ScriptRuntime};
 use std::cell::RefCell;
 use std::rc::Rc;
+
+pub use session::PageSession;
 
 /// Version of the `rustium-shell` crate (equal to the workspace version).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -92,7 +96,7 @@ pub struct ScriptedPage {
 /// Collects the source text of every inline `<script>` element in
 /// document order. External scripts (`src=...`) fail loudly when
 /// encountered: the engine has no network stack yet (Phase 7).
-fn inline_scripts(tree: &Tree) -> std::result::Result<Vec<String>, rustium_core::Error> {
+pub(crate) fn inline_scripts(tree: &Tree) -> std::result::Result<Vec<String>, rustium_core::Error> {
     let mut scripts = Vec::new();
     for node in tree.descendants(tree.document()) {
         if tree
@@ -121,7 +125,7 @@ fn inline_scripts(tree: &Tree) -> std::result::Result<Vec<String>, rustium_core:
 /// Reads the first `<meta http-equiv="Content-Security-Policy">`
 /// directive value. This is the only CSP source implemented in
 /// Phase 8 (ADR-0014).
-fn document_csp(tree: &Tree) -> CspPolicy {
+pub(crate) fn document_csp(tree: &Tree) -> CspPolicy {
     for node in tree.descendants(tree.document()) {
         if tree
             .element(node)
@@ -139,7 +143,7 @@ fn document_csp(tree: &Tree) -> CspPolicy {
 /// The document origin used for `'self'` comparisons. Local files have
 /// no real origin in the diagnostic path; they are treated as
 /// `http://localhost` and this is documented in ADR-0014.
-fn document_origin() -> Origin {
+pub(crate) fn document_origin() -> Origin {
     Origin::parse("http://localhost").expect("valid diagnostic origin")
 }
 

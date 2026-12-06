@@ -25,5 +25,11 @@ rustium-style = { workspace = true }
 rustium-text = { workspace = true }
 rustium-webapi = { workspace = true }
 
+[dev-dependencies]
+hyper = { workspace = true }
+http-body-util = { workspace = true }
+tokio = { workspace = true }
+hyper-util = { workspace = true }
+
 [lints]
 workspace = true
