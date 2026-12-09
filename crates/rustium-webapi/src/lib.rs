@@ -360,6 +360,9 @@ impl DomBridge {
                     .borrow()
                     .node_of(child)
                     .ok_or_else(|| Error::Js("stale child node handle".to_owned()))?;
+                if !self.state.borrow().tree.can_append(node, child) {
+                    return Err(Error::Js("appendChild would create a DOM cycle".to_owned()));
+                }
                 self.state.borrow_mut().tree.append(node, child);
                 Ok(args.first().cloned().unwrap_or(Value::Undefined))
             }
@@ -1076,6 +1079,18 @@ mod tests {
         assert!(tree.attribute(by_id("box"), "checked").is_some());
         assert!(tree.attribute(by_id("a"), "checked").is_none());
         assert!(tree.attribute(by_id("b"), "checked").is_some());
+    }
+
+    #[test]
+    fn append_child_cycle_fails_loudly() {
+        let mut runtime = runtime();
+        let error = runtime
+            .execute(
+                "var el = document.getElementById('target'); \
+                 el.appendChild(el);",
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("cycle"), "{error}");
     }
 
     #[test]

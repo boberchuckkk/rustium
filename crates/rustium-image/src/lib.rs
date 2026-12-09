@@ -46,6 +46,26 @@ impl ImageData {
     }
 }
 
+/// Maximum accepted PNG side and pixel count. These limits prevent a
+/// hostile header from forcing an unbounded allocation; larger images
+/// are rejected explicitly (no silent downscale).
+const MAX_DIMENSION: u32 = 8192;
+const MAX_PIXELS: u64 = 64_000_000;
+
+fn validate_dimensions(width: u32, height: u32) -> Result<(), Error> {
+    if width == 0 || height == 0 || width > MAX_DIMENSION || height > MAX_DIMENSION {
+        return Err(Error::Image(format!(
+            "PNG dimensions {width}x{height} exceed {MAX_DIMENSION} or are zero"
+        )));
+    }
+    if u64::from(width) * u64::from(height) > MAX_PIXELS {
+        return Err(Error::Image(format!(
+            "PNG {width}x{height} exceeds {MAX_PIXELS} pixels"
+        )));
+    }
+    Ok(())
+}
+
 /// Decodes a PNG byte stream into straight-alpha RGBA8.
 ///
 /// # Errors
@@ -61,6 +81,7 @@ pub fn decode_png(bytes: &[u8]) -> Result<ImageData, Error> {
         .read_info()
         .map_err(|error| Error::Image(format!("reading PNG header: {error}")))?;
     let info = reader.info().clone();
+    validate_dimensions(info.width, info.height)?;
     let mut pixels = vec![0u8; info.width as usize * info.height as usize * 4];
     let output = reader
         .next_frame(&mut pixels)
@@ -104,6 +125,14 @@ mod tests {
     #[test]
     fn version_matches_rustium_core() {
         assert_eq!(VERSION, rustium_core::VERSION);
+    }
+
+    #[test]
+    fn hostile_dimensions_are_rejected() {
+        assert!(validate_dimensions(1, 1).is_ok());
+        assert!(validate_dimensions(0, 1).is_err());
+        assert!(validate_dimensions(MAX_DIMENSION + 1, 1).is_err());
+        assert!(validate_dimensions(10_000, 10_000).is_err());
     }
 
     #[test]

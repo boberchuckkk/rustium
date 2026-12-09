@@ -106,7 +106,7 @@ impl PageSession {
         let stylesheets = rustium_html::stylesheets_from_document(&parsed_after);
         let style_tree = rustium_style::recalc(&tree, &stylesheets);
         let display_list = rustium_layout::layout(&tree, &style_tree, viewport);
-        let raster = rustium_renderer::Raster::paint(&display_list, viewport);
+        let raster = rustium_renderer::Raster::try_paint(&display_list, viewport)?;
         let png = raster.encode_png()?;
         #[allow(clippy::cast_precision_loss)]
         let canvas = Size {

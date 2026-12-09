@@ -182,6 +182,36 @@ impl Raster {
 
     /// Paints a display list onto a canvas.
     ///
+    /// Maximum canvas side accepted by the software raster. Larger
+    /// viewports are rejected by [`Self::try_paint`] instead of causing
+    /// an unbounded allocation.
+    pub const MAX_CANVAS_DIMENSION: u32 = 16_384;
+
+    /// Paints `list` with explicit validation of hostile viewport sizes.
+    ///
+    /// # Errors
+    /// Returns [`Error::Io`] when the requested canvas is larger than
+    /// [`Self::MAX_CANVAS_DIMENSION`] or its dimensions are not finite.
+    pub fn try_paint(list: &DisplayList, viewport: Size) -> Result<Self> {
+        if !viewport.width.is_finite()
+            || !viewport.height.is_finite()
+            || !list.size.width.is_finite()
+            || !list.size.height.is_finite()
+        {
+            return Err(Error::Io("canvas dimensions are not finite".to_owned()));
+        }
+        let raw_width = viewport.width.max(list.size.width).max(0.0);
+        let raw_height = viewport.height.max(list.size.height).max(0.0);
+        if raw_width > Self::MAX_CANVAS_DIMENSION as f32
+            || raw_height > Self::MAX_CANVAS_DIMENSION as f32
+        {
+            return Err(Error::Io(format!(
+                "canvas {raw_width}x{raw_height} exceeds the 16384px limit"
+            )));
+        }
+        Ok(Self::paint(list, viewport))
+    }
+
     /// The canvas is `viewport.width x max(viewport.height, list.height)`
     /// so nothing the layout produced is lost.
     #[must_use]
@@ -279,6 +309,29 @@ mod tests {
         let raster = Raster::new(4, 3);
         assert_eq!(solid_pixel(&raster, 0, 0), (255, 255, 255, 255));
         assert_eq!(solid_pixel(&raster, 3, 2), (255, 255, 255, 255));
+    }
+
+    #[test]
+    fn hostile_viewport_is_rejected_without_allocation() {
+        let list = DisplayList::default();
+        let error = Raster::try_paint(
+            &list,
+            Size {
+                width: 1_000_000.0,
+                height: 1_000_000.0,
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("exceeds"), "{error}");
+        let nan = Raster::try_paint(
+            &list,
+            Size {
+                width: f32::NAN,
+                height: 10.0,
+            },
+        )
+        .unwrap_err();
+        assert!(nan.to_string().contains("finite"), "{nan}");
     }
 
     #[test]

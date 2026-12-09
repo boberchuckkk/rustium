@@ -269,11 +269,33 @@ impl Tree {
         id
     }
 
+    /// Whether appending `child` under `parent` would create a cycle
+    /// (self-append or attaching an ancestor under its descendant).
+    #[must_use]
+    pub fn can_append(&self, parent: NodeId, child: NodeId) -> bool {
+        if parent == child {
+            return false;
+        }
+        let mut current = Some(parent);
+        while let Some(node) = current {
+            if node == child {
+                return false;
+            }
+            current = self.parent(node);
+        }
+        true
+    }
+
     /// Appends `child` as the last child of `parent`.
     ///
     /// Adjacent text nodes are merged, as required by HTML tree
     /// construction. If `child` already has a parent it is detached first.
+    /// Malformed cycles are ignored: callers that need to report them use
+    /// [`Self::can_append`] first.
     pub fn append(&mut self, parent: NodeId, child: NodeId) {
+        if !self.can_append(parent, child) {
+            return;
+        }
         self.detach(child);
         // Merge adjacent text nodes.
         if let NodeKind::Text(text) = &self.nodes[child.index()].kind {
@@ -511,6 +533,21 @@ mod tests {
         tree.append(body, heading);
         tree.append_text(heading, "Hello");
         tree
+    }
+
+    #[test]
+    fn append_rejects_cycles() {
+        let mut tree = Tree::new();
+        let parent = tree.create_element("div", Vec::new());
+        let child = tree.create_element("span", Vec::new());
+        tree.append(parent, child);
+        assert!(!tree.can_append(child, parent));
+        assert!(!tree.can_append(child, child));
+        assert!(tree.can_append(parent, child));
+        tree.append(child, parent);
+        tree.append(child, child);
+        assert_eq!(tree.parent(parent), None);
+        assert!(!tree.children(child).contains(&parent));
     }
 
     #[test]

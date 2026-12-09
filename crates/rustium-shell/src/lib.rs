@@ -59,7 +59,7 @@ pub fn render_page(html: &str, viewport: Size) -> Result<RenderedPage> {
     let stylesheets = rustium_html::stylesheets_from_document(&parsed);
     let style_tree = rustium_style::recalc(&parsed.tree, &stylesheets);
     let display_list = rustium_layout::layout(&parsed.tree, &style_tree, viewport);
-    let raster = rustium_renderer::Raster::paint(&display_list, viewport);
+    let raster = rustium_renderer::Raster::try_paint(&display_list, viewport)?;
     let png = raster.encode_png()?;
     // Canvas dimensions are bounded by the viewport/document size (well
     // within f32's exact-integer range), so the conversion is exact in
@@ -268,7 +268,7 @@ pub fn render_page_with_scripts(html: &str, viewport: Size) -> Result<ScriptedPa
     let stylesheets = rustium_html::stylesheets_from_document(&parsed_after);
     let style_tree = rustium_style::recalc(&tree, &stylesheets);
     let display_list = rustium_layout::layout(&tree, &style_tree, viewport);
-    let raster = rustium_renderer::Raster::paint(&display_list, viewport);
+    let raster = rustium_renderer::Raster::try_paint(&display_list, viewport)?;
     let png = raster.encode_png()?;
     #[allow(clippy::cast_precision_loss)]
     let canvas = Size {
@@ -333,7 +333,7 @@ pub fn render_page_with_images(
         resolver,
         &mut image_errors,
     );
-    let raster = rustium_renderer::Raster::paint(&display_list, viewport);
+    let raster = rustium_renderer::Raster::try_paint(&display_list, viewport)?;
     let png = raster.encode_png()?;
     #[allow(clippy::cast_precision_loss)]
     let canvas = Size {
