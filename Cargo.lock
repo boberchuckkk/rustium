@@ -2651,6 +2651,7 @@ dependencies = [
 name = "rustium-fuzz"
 version = "0.2.0"
 dependencies = [
+ "rustium-css",
  "rustium-html",
  "rustium-network",
  "rustium-security",

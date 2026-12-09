@@ -88,8 +88,23 @@ fn fuzz_network(cases: usize, seed: u64) {
     println!("network: {cases} inputs, {:?}", start.elapsed());
 }
 
+/// CSS harness: random syntax must never panic in the parser or
+/// selector parser. Semantic garbage is a normal parse failure.
+fn fuzz_css(cases: usize, seed: u64) {
+    let mut rng = Rng::new(seed);
+    let start = Instant::now();
+    for _ in 0..cases {
+        let input = random_string(&mut rng, 512);
+        let _ = rustium_css::parse(&input);
+        let _ = rustium_css::parse_selector(&input);
+        let _ = rustium_css::parse_color(&input);
+        let _ = rustium_css::parse_length(&input);
+    }
+    println!("css: {cases} inputs, {:?}", start.elapsed());
+}
+
 fn usage() -> ! {
-    eprintln!("usage: rustium-fuzz <parser|network|all> <cases> <seed>");
+    eprintln!("usage: rustium-fuzz <parser|network|css|all> <cases> <seed>");
     std::process::exit(2);
 }
 
@@ -105,9 +120,11 @@ fn main() {
     match target {
         "parser" => fuzz_parser(cases, seed),
         "network" => fuzz_network(cases, seed),
+        "css" => fuzz_css(cases, seed),
         "all" => {
             fuzz_parser(cases, seed);
             fuzz_network(cases, seed);
+            fuzz_css(cases, seed);
         }
         _ => usage(),
     }

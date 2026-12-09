@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+rustium-css = { workspace = true }
 rustium-html = { workspace = true }
 rustium-network = { workspace = true }
 rustium-security = { workspace = true }
