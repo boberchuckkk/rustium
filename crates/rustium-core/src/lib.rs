@@ -56,6 +56,9 @@ pub enum Error {
     /// An image decode or conversion failure (Phase 9, ADR-0017).
     #[error("image error: {0}")]
     Image(String),
+    /// A WebAssembly compile/instantiate/call failure (ADR-0029).
+    #[error("WebAssembly error: {0}")]
+    Wasm(String),
     /// A filesystem or other I/O failure.
     #[error("I/O error: {0}")]
     Io(String),

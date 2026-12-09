@@ -323,8 +323,8 @@ work.
 - [future] Images/media (`srcset`, SVG, animation), forms submission/validation,
 - Web API breadth per usage priority; WebAssembly execution via the
   `rustium-js` abstraction boundary.
-  - [done] WebAssembly execution research ADR (not implemented)
-    (`docs/adr/0026-webassembly-research.md`).
+- [done] WebAssembly execution: wasmi 2.0.5 interpreter via
+  `rustium-wasm` (no WASI, fuel metered), `docs/baselines/phase9-wasm.md`.
 - [done] Chrome Web Extensions research and design ADR (not implemented)
   (`docs/adr/0025-chrome-extensions-research.md`).
 - Chrome Web Extensions implementation; Android platform backend once desktop stable.

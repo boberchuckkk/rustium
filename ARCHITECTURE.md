@@ -54,6 +54,7 @@ and a clear API surface. Crates are versioned in lockstep with the workspace.
 | `rustium-platform`    | OS abstraction: threads, timers, filesystem, windowing traits             | implemented (Phase 5: `WindowHost` window boundary trait; winit implementation behind the `winit` feature — ADR-0010) |
 | `rustium-image`       | PNG decoding into neutral RGBA8 image data                                 | implemented (Phase 9: ADR-0017; local/data sources only) |
 | `rustium-js`          | Script runtime behind an abstraction layer: lifecycle, value bridge, host objects | implemented (Phase 6: Boa 0.22, zero unsafe, ADR-0012) |
+| `rustium-wasm`        | Sandboxed WebAssembly computation (wasmi, no WASI)                                 | implemented (Phase 9, ADR-0029) |
 | `rustium-webapi`      | Script-visible window/document/element/event subset over the DOM                | implemented (Phase 6 DOM bridge + events; Phase 9 querySelector, ADR-0022) |
 | `rustium-shell`       | Engine facade: assembly, page lifecycle, frame scheduling                 | implemented (Phase 1 static render; Phase 6 inline-script path) |
 | `rustium-test-browser`| Diagnostic binary (not a browser UI)                                      | implemented (render, script, window commands) |
@@ -277,6 +278,8 @@ template. Current records:
 - ADR-0022 — Phase 9 Web API: querySelector reuses CSS matching.
 - ADR-0023 — Phase 9 forms groundwork: scripted clicks and value.
 - ADR-0024 — Phase 9 querySelectorAll + array value bridge.
+- ADR-0027 — Persistent PageSession and pointer input.
+- ADR-0029 — wasmi 2.0.5 for sandboxed WebAssembly computation.
 
 ## 10a. Security documents
 

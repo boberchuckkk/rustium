@@ -48,3 +48,5 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0025| Chrome Web Extensions research + scope                 | Proposed |
 | ADR-0026| WebAssembly execution research + scope                | Proposed |
 | ADR-0027| Persistent PageSession and pointer input              | Accepted |
+| ADR-0028| WebAssembly spike (no runtime adopted yet)             | Superseded by ADR-0029 |
+| ADR-0029| Adopt wasmi as the WebAssembly runtime                | Accepted |

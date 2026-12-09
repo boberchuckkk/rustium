@@ -18,6 +18,7 @@ members = [
     "crates/rustium-storage",
     "crates/rustium-style",
     "crates/rustium-text",
+    "crates/rustium-wasm",
     "crates/rustium-webapi",
     "tests/conformance",
     "tests/fuzz",
@@ -60,6 +61,7 @@ rustium-shell = { path = "crates/rustium-shell" }
 rustium-storage = { path = "crates/rustium-storage" }
 rustium-style = { path = "crates/rustium-style" }
 rustium-text = { path = "crates/rustium-text" }
+rustium-wasm = { path = "crates/rustium-wasm" }
 rustium-webapi = { path = "crates/rustium-webapi" }
 
 # Error model used across all crates. Justification: de-facto standard,
@@ -126,6 +128,10 @@ url = "2"
 # (0.22.0, 2026-08-28), no network/telemetry surface. Only `rustium-js` may
 # depend on it; no other crate sees a Boa type. MSRV consequence: 1.91.
 boa_engine = { version = "0.22", default-features = false }
+
+# WebAssembly interpreter (ADR-0029, adopted 2026-12-09). Pure Rust,
+# MIT/Apache-2.0, MSRV 1.86, no unsafe in Rustium code. No WASI, no JIT.
+wasmi = { version = "2", default-features = true }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

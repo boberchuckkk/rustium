@@ -15,6 +15,7 @@ path = "src/main.rs"
 rustium-core = { workspace = true }
 rustium-html = { workspace = true }
 rustium-layout = { workspace = true }
+rustium-wasm = { workspace = true }
 # `<img>` decoding and local/data-only resolution (ADR-0017).
 rustium-image = { workspace = true }
 # Resource-loading diagnostics (ADR-0013): an explicit `fetch` command.

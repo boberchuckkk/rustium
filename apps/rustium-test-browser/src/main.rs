@@ -160,6 +160,36 @@ fn main() {
                 None => println!("hit at ({}, {}): none", point.0, point.1),
             }
         }
+        Some("wasm") => {
+            let path = match args.get(1) {
+                Some(path) => path.clone(),
+                None => usage_exit(),
+            };
+            let name = args.get(2).map_or("add", String::as_str);
+            let numbers: Result<Vec<i32>, String> = args
+                .iter()
+                .skip(3)
+                .map(|value| {
+                    value
+                        .parse::<i32>()
+                        .map_err(|_| format!("argument must be an i32: {value}"))
+                })
+                .collect();
+            let numbers = numbers.unwrap_or_else(|err| exit_with(&err));
+            let wat = std::fs::read_to_string(&path)
+                .map_err(|err| format!("reading {path}: {err}"))
+                .unwrap_or_else(|err| exit_with(&err));
+            let mut module = rustium_wasm::WasmModule::new(wat.as_bytes())
+                .unwrap_or_else(|err| exit_with(&err.to_string()));
+            let values: Vec<rustium_wasm::WasmValue> = numbers
+                .into_iter()
+                .map(rustium_wasm::WasmValue::I32)
+                .collect();
+            match module.call(name, &values) {
+                Ok(result) => println!("{name}({values:?}) = {result:?}"),
+                Err(err) => exit_with(&err.to_string()),
+            }
+        }
         Some("window") => {
             let (input, width, height) = match (args.get(1), args.get(2), args.get(3)) {
                 (Some(input), width, height) => {
@@ -275,6 +305,7 @@ fn usage_exit() -> ! {
     println!("  rustium-test-browser a11y <input.html>");
     println!("  rustium-test-browser hit-test <input.html> <x> <y>");
     println!("  rustium-test-browser script <input.html> <output.png> [width] [height]");
+    println!("  rustium-test-browser wasm <module.wat> [export] [i32 args...]");
     println!("  rustium-test-browser window <input.html> [width] [height]");
     println!("  rustium-test-browser fetch <http(s)://url> [output-file]");
     std::process::exit(2);
