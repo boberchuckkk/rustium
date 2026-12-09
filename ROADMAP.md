@@ -325,6 +325,7 @@ work.
   `rustium-js` abstraction boundary.
 - [done] WebAssembly execution: wasmi 2.0.5 interpreter via
   `rustium-wasm` (no WASI, fuel metered), `docs/baselines/phase9-wasm.md`.
+- [done] Checkbox/radio state with scripted clicks (`docs/baselines/phase9-controls.md`).
 - [done] Chrome Web Extensions research and design ADR (not implemented)
   (`docs/adr/0025-chrome-extensions-research.md`).
 - Chrome Web Extensions implementation; Android platform backend once desktop stable.

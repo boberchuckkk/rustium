@@ -279,7 +279,8 @@ template. Current records:
 - ADR-0023 — Phase 9 forms groundwork: scripted clicks and value.
 - ADR-0024 — Phase 9 querySelectorAll + array value bridge.
 - ADR-0027 — Persistent PageSession and pointer input.
-- ADR-0029 — wasmi 2.0.5 for sandboxed WebAssembly computation.
+- ADR-0029 — Adopt wasmi 2.0.5 for sandboxed WebAssembly computation.
+- ADR-0030 — Phase 9 checkbox/radio control state.
 
 ## 10a. Security documents
 

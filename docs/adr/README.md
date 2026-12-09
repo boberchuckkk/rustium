@@ -50,3 +50,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0027| Persistent PageSession and pointer input              | Accepted |
 | ADR-0028| WebAssembly spike (no runtime adopted yet)             | Superseded by ADR-0029 |
 | ADR-0029| Adopt wasmi as the WebAssembly runtime                | Accepted |
+| ADR-0030| Phase 9 checkbox/radio state                          | Accepted |

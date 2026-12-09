@@ -116,6 +116,31 @@ struct DomBridge {
     policy: DomPolicy,
 }
 
+fn set_attribute(state: &Rc<RefCell<DomState>>, node: NodeId, name: &str, value: &str) {
+    let mut state = state.borrow_mut();
+    if let Some(element) = state.tree.element_mut(node) {
+        if let Some(attribute) = element.attributes.iter_mut().find(|a| a.name == name) {
+            attribute.value.clear();
+            attribute.value.push_str(value);
+        } else {
+            element.attributes.push(rustium_dom::Attribute {
+                prefix: None,
+                name: name.to_owned(),
+                value: value.to_owned(),
+            });
+        }
+    }
+}
+
+fn remove_attribute(state: &Rc<RefCell<DomState>>, node: NodeId, name: &str) {
+    let mut state = state.borrow_mut();
+    if let Some(element) = state.tree.element_mut(node) {
+        element
+            .attributes
+            .retain(|attribute| attribute.name != name);
+    }
+}
+
 fn arg_str(args: &[Value], index: usize, name: &str) -> Result<String> {
     args.get(index)
         .and_then(Value::as_str)
@@ -343,12 +368,88 @@ impl DomBridge {
                 Ok(self.register_listener(node, &type_name))
             }
             "click" => {
+                // Native control state changes happen before the event
+                // so listeners observe the new state (ADR-0030).
+                let control = self
+                    .state
+                    .borrow()
+                    .tree
+                    .attribute(node, "type")
+                    .map(str::to_ascii_lowercase);
+                match control.as_deref() {
+                    Some("checkbox") => {
+                        if self
+                            .state
+                            .borrow()
+                            .tree
+                            .attribute(node, "checked")
+                            .is_some()
+                        {
+                            remove_attribute(&self.state, node, "checked");
+                        } else {
+                            set_attribute(&self.state, node, "checked", "");
+                        }
+                    }
+                    Some("radio") => {
+                        let group = self
+                            .state
+                            .borrow()
+                            .tree
+                            .attribute(node, "name")
+                            .map(str::to_owned);
+                        let mut others = Vec::new();
+                        {
+                            let state = self.state.borrow();
+                            let document = state.tree.document();
+                            for other in state.tree.descendants(document) {
+                                if other == node || !state.tree.is_element(other) {
+                                    continue;
+                                }
+                                let is_radio = state
+                                    .tree
+                                    .attribute(other, "type")
+                                    .is_some_and(|value| value.eq_ignore_ascii_case("radio"));
+                                let same_group = group.as_deref().is_some_and(|name| {
+                                    state.tree.attribute(other, "name") == Some(name)
+                                });
+                                if is_radio && same_group {
+                                    others.push(other);
+                                }
+                            }
+                        }
+                        for other in others {
+                            remove_attribute(&self.state, other, "checked");
+                        }
+                        set_attribute(&self.state, node, "checked", "");
+                    }
+                    _ => {}
+                }
                 // Scripted clicks queue an event; the runtime drains
                 // them after the script finishes (ADR-0023).
                 self.clicks.borrow_mut().push(PendingClick {
                     target: node,
                     type_name: "click".to_owned(),
                 });
+                Ok(Value::Undefined)
+            }
+            "checked" => Ok(Value::Bool(
+                self.state
+                    .borrow()
+                    .tree
+                    .attribute(node, "checked")
+                    .is_some(),
+            )),
+            "setChecked" => {
+                let value = match args.first() {
+                    Some(Value::Bool(value)) => *value,
+                    Some(Value::Number(value)) => *value != 0.0,
+                    _ => false,
+                };
+                if value {
+                    set_attribute(&self.state, node, "checked", "");
+                } else {
+                    remove_attribute(&self.state, node, "checked");
+                }
                 Ok(Value::Undefined)
             }
             "value" => Ok(self
@@ -527,7 +628,14 @@ const ELEMENT_METHODS: &[&str] = &[
     "click",
     "setValue",
 ];
-const ELEMENT_PROPERTIES: &[&str] = &["textContent", "id", "tagName", "className", "value"];
+const ELEMENT_PROPERTIES: &[&str] = &[
+    "textContent",
+    "id",
+    "tagName",
+    "className",
+    "value",
+    "checked",
+];
 
 impl ScriptRuntime {
     /// Creates a runtime with `document`, `window.document` and the
@@ -937,6 +1045,37 @@ mod tests {
             })
             .collect();
         assert!(texts.iter().any(|text| text == "two"));
+    }
+
+    #[test]
+    fn checkbox_and_radio_state_follow_clicks() {
+        let html = "<!DOCTYPE html><html><body>\
+            <input id=\"box\" type=\"checkbox\">\
+            <input id=\"a\" type=\"radio\" name=\"g\">\
+            <input id=\"b\" type=\"radio\" name=\"g\">\
+            </body></html>";
+        let parsed = parse_document(html).expect("parse");
+        let state = Rc::new(RefCell::new(DomState::new(parsed.tree.clone())));
+        let mut runtime = ScriptRuntime::new(state).expect("runtime");
+        runtime
+            .execute(
+                "var box = document.getElementById('box'); \
+                 var a = document.getElementById('a'); \
+                 var b = document.getElementById('b'); \
+                 box.click(); \
+                 a.click(); \
+                 b.click();",
+            )
+            .expect("clicks");
+        let tree = runtime.tree();
+        let by_id = |id: &str| {
+            tree.descendants(tree.document())
+                .find(|&node| tree.attribute(node, "id") == Some(id))
+                .expect("control")
+        };
+        assert!(tree.attribute(by_id("box"), "checked").is_some());
+        assert!(tree.attribute(by_id("a"), "checked").is_none());
+        assert!(tree.attribute(by_id("b"), "checked").is_some());
     }
 
     #[test]
