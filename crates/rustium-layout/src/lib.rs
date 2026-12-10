@@ -327,6 +327,7 @@ impl ListBuilder<'_> {
 
     /// Lays out one block box and returns the new y cursor (just below
     /// the box's bottom margin).
+    #[allow(clippy::too_many_lines)]
     fn layout_block(
         &mut self,
         node: NodeId,
@@ -349,8 +350,9 @@ impl ListBuilder<'_> {
             match result {
                 Ok(image) => {
                     let margin = style.margin;
-                    let x = parent_x + margin.left;
-                    let y = parent_y + margin.top;
+                    let border = style.border_width;
+                    let x = parent_x + margin.left + border + style.padding.left;
+                    let y = parent_y + margin.top + border + style.padding.top;
                     // Intrinsic sizes are image dimensions, far inside
                     // f32's exact-integer range for any decodable PNG.
                     #[allow(clippy::cast_precision_loss)]
@@ -362,7 +364,7 @@ impl ListBuilder<'_> {
                     };
                     self.items.push(DisplayItem::Image { rect, image });
                     self.owners.push(Some(node));
-                    let bottom = y + rect.h + margin.bottom;
+                    let bottom = y + rect.h + style.padding.bottom + border + margin.bottom;
                     self.bottom = self.bottom.max(bottom);
                     return bottom;
                 }
@@ -371,24 +373,53 @@ impl ListBuilder<'_> {
         }
         let margin = style.margin;
         let padding = style.padding;
+        let border = style.border_width;
 
         let x = parent_x + margin.left;
         let y = parent_y + margin.top;
-        let content_x = x + padding.left;
-        let content_y = y + padding.top;
-        let content_width =
-            (avail_width - margin.left - margin.right - padding.left - padding.right).max(0.0);
+        let content_x = x + border + padding.left;
+        let content_y = y + border + padding.top;
+        let available = (avail_width
+            - margin.left
+            - margin.right
+            - 2.0 * border
+            - padding.left
+            - padding.right)
+            .max(0.0);
+        let content_width = match (style.width, style.box_sizing) {
+            (Some(width), rustium_style::BoxSizing::ContentBox) => width.max(0.0),
+            (Some(width), rustium_style::BoxSizing::BorderBox) => {
+                (width - 2.0 * border - padding.left - padding.right).max(0.0)
+            }
+            (None, _) => available,
+        }
+        .min(available);
 
         // Paint the element's padding-box background BEFORE its content
         // (background must never cover text). The height is not known
         // until the children are laid out, so the rect is emitted with a
         // placeholder and patched after measuring.
-        let background = style.background_color;
-        let background_index = if background.a > 0 {
+        let border_index = if border > 0.0 && style.border_color.a > 0 {
             self.items.push(DisplayItem::Rect {
                 rect: Rect {
                     x,
                     y,
+                    w: 0.0,
+                    h: 0.0,
+                },
+                color: style.border_color,
+            });
+            self.owners.push(Some(node));
+            Some(self.items.len() - 1)
+        } else {
+            None
+        };
+        let background = style.background_color;
+        let background_index = if background.a > 0 {
+            self.items.push(DisplayItem::Rect {
+                rect: Rect {
+                    x: x + border,
+                    y: y + border,
                     w: 0.0,
                     h: 0.0,
                 },
@@ -422,24 +453,36 @@ impl ListBuilder<'_> {
                         cursor =
                             self.emit_paragraph(&run, content_x, cursor, content_width, &style);
                         run.clear();
-                        cursor = self.layout_block(child, x, cursor, content_width);
+                        cursor = self.layout_block(child, x + border, cursor, content_width);
                     }
                 }
             }
             self.emit_paragraph(&run, content_x, cursor, content_width, &style)
         };
 
-        // Content box height.
-        let content_height = (y_cursor - content_y).max(0.0);
-        let outer_bottom = y + padding.top + content_height + padding.bottom + margin.bottom;
+        let measured_height = (y_cursor - content_y).max(0.0);
+        let content_height = match (style.height, style.box_sizing) {
+            (Some(height), rustium_style::BoxSizing::ContentBox) => height.max(0.0),
+            (Some(height), rustium_style::BoxSizing::BorderBox) => {
+                (height - 2.0 * border - padding.top - padding.bottom).max(0.0)
+            }
+            (None, _) => measured_height,
+        };
+        let border_box_height = content_height + padding.top + padding.bottom + 2.0 * border;
+        let outer_bottom = y + border_box_height + margin.bottom;
         self.bottom = self.bottom.max(outer_bottom);
 
-        // Patch the background rect with the measured padding-box size.
+        if let Some(index) = border_index
+            && let DisplayItem::Rect { rect, .. } = &mut self.items[index]
+        {
+            rect.w = content_width + padding.left + padding.right + 2.0 * border;
+            rect.h = border_box_height;
+        }
         if let Some(index) = background_index
             && let DisplayItem::Rect { rect, .. } = &mut self.items[index]
         {
             rect.w = (content_width + padding.left + padding.right).max(0.0);
-            rect.h = (padding.top + content_height + padding.bottom).max(0.0);
+            rect.h = (content_height + padding.top + padding.bottom).max(0.0);
         }
 
         outer_bottom
@@ -1063,6 +1106,48 @@ mod tests {
         assert_eq!(positions[0].2, positions[1].2);
         assert_eq!(positions[1].2, positions[2].2);
         assert!(positions[0].1 < positions[1].1 && positions[1].1 < positions[2].1);
+    }
+
+    #[test]
+    fn box_model_width_height_border_and_sizing() {
+        let html = "<!DOCTYPE html><html><head><style>\
+            .box { width: 40px; height: 10px; padding: 2px; border-width: 3px; \
+                   border-color: #ff0000; background-color: #0000ff; }\
+            .bb { box-sizing: border-box; }\
+            </style></head><body><div class=\"box\"></div><div class=\"box bb\"></div></body></html>";
+        let dl = render(html, (200.0, 100.0));
+        let rects: Vec<(Rect, Color)> = dl
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Rect { rect, color } => Some((*rect, *color)),
+                _ => None,
+            })
+            .collect();
+        // body background is transparent; the first two rects belong to
+        // the first box: border, then padding-box background.
+        let (border, border_color) = rects[0];
+        let (background, background_color) = rects[1];
+        assert_eq!(
+            border_color,
+            rustium_css::parse_color("#ff0000").expect("color")
+        );
+        assert_eq!(
+            background_color,
+            rustium_css::parse_color("#0000ff").expect("color")
+        );
+        assert_eq!(border.x, 8.0);
+        assert_eq!(border.w, 50.0); // 40 content + 4 padding + 6 border
+        assert_eq!(border.h, 20.0); // 10 content + 4 padding + 6 border
+        assert_eq!(background.x, 11.0);
+        assert_eq!(background.w, 44.0);
+        assert_eq!(background.h, 14.0);
+
+        // The second box uses border-box sizing: declared 40x10 is the
+        // outer border box, so its content is 30x0 after padding/border.
+        let (border2, _) = rects[2];
+        assert_eq!(border2.w, 40.0);
+        assert_eq!(border2.h, 10.0);
     }
 
     #[test]

@@ -35,6 +35,16 @@ use rustium_dom::{NodeId, NodeKind, Tree};
 /// Version of the `rustium-style` crate (equal to the workspace version).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Contents of a used `box-sizing` declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BoxSizing {
+    /// `width`/`height` apply to the content box (initial).
+    #[default]
+    ContentBox,
+    /// `width`/`height` include padding and border.
+    BorderBox,
+}
+
 /// How an element participates in layout (implemented subset: block,
 /// inline or none; `inline-block` maps to inline — a documented
 /// simplification, see `docs/css.md`).
@@ -161,6 +171,11 @@ struct DeclaredValues {
     gap: Option<Px>,
     column_span: Option<u32>,
     row_span: Option<u32>,
+    width: Option<Px>,
+    height: Option<Px>,
+    border_width: Option<Px>,
+    border_color: Option<Color>,
+    box_sizing: Option<BoxSizing>,
 }
 
 /// The fully resolved style of one element.
@@ -196,6 +211,16 @@ pub struct ComputedStyle {
     pub column_span: u32,
     /// `grid-row: span N`.
     pub row_span: u32,
+    /// Declared content/preferred width in CSS pixels (`None` = auto).
+    pub width: Option<Px>,
+    /// Declared content/preferred height in CSS pixels (`None` = auto).
+    pub height: Option<Px>,
+    /// Uniform border width in CSS pixels (initial: 0).
+    pub border_width: Px,
+    /// Uniform border color (initial: transparent).
+    pub border_color: Color,
+    /// Interpretation of declared width/height (initial: content-box).
+    pub box_sizing: BoxSizing,
 }
 
 impl Default for ComputedStyle {
@@ -222,6 +247,11 @@ impl ComputedStyle {
             gap: 0.0,
             column_span: 1,
             row_span: 1,
+            width: None,
+            height: None,
+            border_width: 0.0,
+            border_color: Color::TRANSPARENT,
+            box_sizing: BoxSizing::default(),
         }
     }
 }
@@ -392,6 +422,16 @@ fn apply_declaration(declared: &mut DeclaredValues, declaration: &rustium_css::D
         ("background-color", Value::Color(color)) => declared.background_color = Some(*color),
         ("font-size", Value::Length(px)) => declared.font_size = Some(*px),
         ("gap", Value::Length(px)) => declared.gap = Some((*px).max(0.0)),
+        ("width", Value::Length(px)) => declared.width = Some((*px).max(0.0)),
+        ("height", Value::Length(px)) => declared.height = Some((*px).max(0.0)),
+        ("border-width", Value::Length(px)) => declared.border_width = Some((*px).max(0.0)),
+        ("border-color", Value::Color(color)) => declared.border_color = Some(*color),
+        ("box-sizing", Value::Ident(ident)) => {
+            declared.box_sizing = Some(match ident.as_str() {
+                "border-box" => BoxSizing::BorderBox,
+                _ => BoxSizing::ContentBox,
+            });
+        }
         ("grid-column", Value::Integer(span)) => declared.column_span = Some((*span).max(1)),
         ("grid-row", Value::Integer(span)) => declared.row_span = Some((*span).max(1)),
         ("margin", Value::Box(sides)) => {
@@ -647,6 +687,11 @@ fn resolve(declared: DeclaredValues, parent: &ComputedStyle) -> ComputedStyle {
         gap: declared.gap.unwrap_or(0.0),
         column_span: declared.column_span.unwrap_or(1),
         row_span: declared.row_span.unwrap_or(1),
+        width: declared.width,
+        height: declared.height,
+        border_width: declared.border_width.unwrap_or(0.0),
+        border_color: declared.border_color.unwrap_or(Color::TRANSPARENT),
+        box_sizing: declared.box_sizing.unwrap_or_default(),
     }
 }
 
@@ -997,6 +1042,34 @@ mod tests {
         let styles = recalc(&tree, &sheets);
         assert_eq!(styles.get(node).column_span, 2);
         assert_eq!(styles.get(node).row_span, 3);
+    }
+
+    #[test]
+    fn box_model_properties_are_resolved() {
+        let mut tree = Tree::new();
+        let node = tree.create_element(
+            "div",
+            vec![rustium_dom::Attribute {
+                prefix: None,
+                name: "class".to_owned(),
+                value: "box".to_owned(),
+            }],
+        );
+        tree.append(tree.document(), node);
+        let sheets = vec![parse_css(
+            ".box { width: 40px; height: 12px; border-width: 2px; \
+             border-color: #123456; box-sizing: border-box; }",
+        )];
+        let styles = recalc(&tree, &sheets);
+        let style = styles.get(node);
+        assert_eq!(style.width, Some(40.0));
+        assert_eq!(style.height, Some(12.0));
+        assert_eq!(style.border_width, 2.0);
+        assert_eq!(
+            style.border_color,
+            rustium_css::parse_color("#123456").expect("valid color")
+        );
+        assert_eq!(style.box_sizing, BoxSizing::BorderBox);
     }
 
     #[test]

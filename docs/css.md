@@ -40,6 +40,9 @@ The root element inherits from the initial style, not from nothing:
 | `align-items` | no | stretch | computed = used | `stretch`, `flex-start`, `center`, `flex-end` on the cross axis; `stretch` stretches item background rectangles only (text stays at its natural position — documented limitation). |
 | `grid-template-columns` | no | 1 column | computed = used | Phase 9 subset (ADR-0016): `repeat(N, 1fr)` and N × `1fr` become N equal columns; any other track syntax falls back to one column. |
 | `grid-column`, `grid-row` | no | span 1 | computed = used | Phase 9 (ADR-0021): `span N` only; spans clamp to the column count. No line numbers, named areas or dense packing. |
+| `width`, `height` | no | auto | computed = used | Phase v0.1.0 (ADR-0031): absolute `px` only; auto fills available width / uses content height. Clamped to available width; no min/max, percentages or relative units. |
+| `border-width`, `border-color` | no | 0 / transparent | computed = used | Phase v0.1.0: uniform px width and one color; affects geometry and paints a border rectangle behind the background. No per-side widths or `border` shorthand. |
+| `box-sizing` | no | content-box | computed = used | `content-box` / `border-box` only; declared width/height interpretation per ADR-0031. |
 | `gap` | no | 0 | computed = used | Phase 9 (ADR-0020): a single absolute `px` length (two-value syntax uses the first token), applied between flex/grid items. No percentages, `column-gap`/`row-gap` longhands or `normal`. |
 
 ## Cascade semantics actually implemented

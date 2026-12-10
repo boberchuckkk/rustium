@@ -51,3 +51,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0028| WebAssembly spike (no runtime adopted yet)             | Superseded by ADR-0029 |
 | ADR-0029| Adopt wasmi as the WebAssembly runtime                | Accepted |
 | ADR-0030| Phase 9 checkbox/radio state                          | Accepted |
+| ADR-0031| v0.1.0 box model subset (width/height/border/box-sizing) | Accepted |

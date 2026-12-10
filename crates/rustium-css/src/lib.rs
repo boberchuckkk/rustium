@@ -384,7 +384,10 @@ fn parse_value(property: &str, text: &str) -> Option<Value> {
             };
             Some(Value::Box(value))
         }
-        "color" | "background-color" => Some(Value::Color(parse_color(text)?)),
+        "color" | "background-color" | "border-color" => Some(Value::Color(parse_color(text)?)),
+        "width" | "height" | "border-width" | "font-size" => {
+            Some(Value::Length(parse_length(text)?))
+        }
         "gap" => {
             let first = text.split_whitespace().next().unwrap_or_default();
             Some(Value::Length(parse_length(first)?))
@@ -401,7 +404,6 @@ fn parse_value(property: &str, text: &str) -> Option<Value> {
                 None
             }
         }
-        "font-size" => Some(Value::Length(parse_length(text)?)),
         "display" => {
             let ident = text.trim().to_ascii_lowercase();
             match ident.as_str() {
@@ -409,6 +411,13 @@ fn parse_value(property: &str, text: &str) -> Option<Value> {
                     Some(Value::Ident(ident))
                 }
                 _ => None, // Other display values are a later phase.
+            }
+        }
+        "box-sizing" => {
+            let ident = text.trim().to_ascii_lowercase();
+            match ident.as_str() {
+                "content-box" | "border-box" => Some(Value::Ident(ident)),
+                _ => None,
             }
         }
         _ => {
