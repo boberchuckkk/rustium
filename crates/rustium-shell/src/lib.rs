@@ -167,15 +167,43 @@ impl LocalImageResolver {
             }
             return Ok(());
         }
-        let target = Origin::parse(src).map_err(|error| format!("invalid image URL: {error}"))?;
-        if !self
-            .csp
-            .allows(CspDirective::Image, &self.document, Some(&target))
-        {
+        if src.contains(':') {
+            let target =
+                Origin::parse(src).map_err(|error| format!("invalid image URL: {error}"))?;
+            if !self
+                .csp
+                .allows(CspDirective::Image, &self.document, Some(&target))
+            {
+                return Err("blocked by CSP: image".to_owned());
+            }
+            return Err("network images are not fetched automatically".to_owned());
+        }
+        // Local paths must stay inside the document's base directory:
+        // no absolute paths, no `..`, and canonicalize before reading.
+        if !self.csp.allows(CspDirective::Image, &self.document, None) {
             return Err("blocked by CSP: image".to_owned());
         }
-        if !target.same_origin(&self.document) {
-            return Err("network images are not fetched automatically".to_owned());
+        let path = std::path::Path::new(src);
+        if path.is_absolute()
+            || path
+                .components()
+                .any(|component| matches!(component, std::path::Component::ParentDir))
+        {
+            return Err("image path escapes the document directory".to_owned());
+        }
+        let base = self
+            .base_dir
+            .as_ref()
+            .ok_or_else(|| "no base directory for local images".to_owned())?;
+        let base = base
+            .canonicalize()
+            .map_err(|error| format!("invalid base directory: {error}"))?;
+        let joined = base.join(path);
+        let canonical = joined
+            .canonicalize()
+            .map_err(|error| format!("resolving {}: {error}", joined.display()))?;
+        if !canonical.starts_with(&base) {
+            return Err("image path escapes the document directory".to_owned());
         }
         Ok(())
     }
@@ -364,7 +392,28 @@ pub fn engine_info() -> EngineInfo {
 
 #[cfg(test)]
 mod tests {
+    use rustium_layout::ImageResolver as _;
+
     use super::*;
+
+    #[test]
+    fn local_image_resolver_rejects_path_escape() {
+        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let dir = std::env::temp_dir().join(format!("rustium-image-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("pixel.png"), decode_base64(PNG).expect("base64"))
+            .expect("write fixture");
+        let resolver = LocalImageResolver {
+            base_dir: Some(dir.clone()),
+            csp: CspPolicy::default(),
+            document: Origin::parse("http://localhost").expect("origin"),
+        };
+        assert!(resolver.resolve("pixel.png").is_ok());
+        assert!(resolver.resolve("../escape.png").is_err());
+        assert!(resolver.resolve("/etc/passwd").is_err());
+        assert!(resolver.resolve("http://example.com/x.png").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn engine_info_is_reported() {

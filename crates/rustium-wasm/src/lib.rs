@@ -148,6 +148,12 @@ mod tests {
     }
 
     #[test]
+    fn hostile_bytes_are_rejected() {
+        assert!(WasmModule::new(b"not wasm").is_err());
+        assert!(WasmModule::new(b"\0asm\x01\0\0\0garbage").is_err());
+    }
+
+    #[test]
     fn calls_exported_add() {
         let mut module = WasmModule::new(ADD.as_bytes()).expect("instantiate");
         assert_eq!(
