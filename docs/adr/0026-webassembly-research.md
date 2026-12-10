@@ -1,9 +1,7 @@
 # ADR-0026: WebAssembly Execution Research and Scope
 
 Date: 2026-11-30
-Status: Proposed (design only; no implementation permitted before
-acceptance, per ROADMAP Phase 9+ "WebAssembly execution via the
-`rustium-js` abstraction boundary")
+Status: Superseded by ADR-0029 (wasmi adopted after the ADR-0028 spike)
 
 ## Context
 

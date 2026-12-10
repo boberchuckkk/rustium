@@ -1,7 +1,7 @@
 # Pins the project to the stable channel. This intentionally matches the
 # already-installed default toolchain on the development machine and does
 # not change the user's global Rust configuration.
-# MSRV is declared separately as `rust-version = "1.85"` in Cargo.toml;
-# any stable toolchain >= 1.85 may be used to build the project.
+# MSRV is declared separately as `rust-version = "1.91"` in Cargo.toml;
+# any stable toolchain >= 1.91 may be used to build the project.
 [toolchain]
 channel = "stable"

@@ -12,13 +12,11 @@ See MEMORY.md for the philosophy (measure, don't assume).
 | Benchmark file      | Group             | Phase introduced | Measures |
 |---------------------|-------------------|------------------|----------|
 | `benches/startup.rs`| startup           | Phase 0 (harness validation), Phase 1 (real) | Engine assembly and first-frame paths |
-| `benches/memory.rs` | memory            | Phase 1+         | Live/peak allocations per scenario (counting allocator harness) |
-| `benches/cpu.rs`    | cpu               | Phase 1+         | HTML parse, CSS parse, selector matching, cascade, layout, software paint, text primitives, DOM mutation scenarios |
+| `benches/cpu.rs`    | cpu               | Phase 1+         | HTML parse, CSS parse, selector matching, cascade, layout, software paint, text primitives, DOM mutation/appends, image paint/decode |
 | `benches/gpu.rs`    | gpu               | Phase 5 (ADR-0010) | `GpuRenderer::paint` frame time (batch + dispatch + readback) over the shared `cpu.rs` corpus |
 | `benches/js.rs`     | js                | Phase 6 (ADR-0012) | JS eval, eval + host function, eval + host object round-trips |
 | `benches/resource_loading.rs` | resource_loading | Phase 7 (ADR-0013) | Loopback HTTP fetch and cache-hit latency (no external network) |
 | `cpu/paint/image_4x4` (in `cpu.rs`) | cpu | Phase 9 (ADR-0017) | Software image paint over a full canvas |
-| `benches/resource_loading.rs` | resource_loading | Phase 7+ | Fetch pipeline latency/throughput against loopback servers |
 
 ## 2. Rules
 

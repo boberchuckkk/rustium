@@ -39,6 +39,10 @@ Key documents:
 - [MEMORY.md](MEMORY.md) — memory and performance philosophy
 - [CODE_STYLE.md](CODE_STYLE.md) — naming conventions and coding standards
 - [docs/adr/](docs/adr/README.md) — Architecture Decision Records
+- [CHANGELOG.md](CHANGELOG.md) — release notes
+- [docs/limitations.md](docs/limitations.md) — explicit known limitations
+- [docs/public-api.md](docs/public-api.md) — public crate/API map
+- [docs/next-milestone.md](docs/next-milestone.md) — next tasks
 
 ## Building and testing
 
@@ -59,22 +63,19 @@ cargo test -p rustium-integration --test gpu_parity -- --ignored  # needs a wgpu
 
 ## Current status
 
-**Phase 9+ — Web platform breadth** (see [ROADMAP.md](ROADMAP.md)):
-layout slices — **flex and grid** (ADRs 0015/0016) and **PNG images**
-(ADR-0017) over the existing block/inline engine. `display: flex` with
-row/column, `justify-content`, `align-items`, `gap`; `display: grid` with equal
-columns, row-major placement and `gap`; `<img>` with local/data-only sources,
-CSP `img-src` and byte-identical GPU/software blits; backend-independent
-hit-testing over painted geometry (`docs/baselines/phase9.md`,
-`docs/baselines/phase9-images.md`, `docs/baselines/phase9-hit.md`,
-`docs/baselines/phase9-a11y.md`,
-`docs/baselines/phase9-gap.md`,
-`docs/baselines/phase9-span.md`,
-`docs/baselines/phase9-webapi.md`,
-`docs/baselines/phase9-forms.md`). Security boundaries, inline scripts
-and the explicit fetcher from Phases 6–8 remain in place. Grid gaps,
-`srcset`/SVG/animation, forms, WebAssembly, extensions and Android are
-still future work.
+**v0.1.0 — public technical release** (see [CHANGELOG.md](CHANGELOG.md)).
+The engine is modular and independently implemented (not a Chromium,
+WebKit or Servo wrapper). Implemented slices: HTML/DOM/CSS subset,
+block/inline/flex/grid layout with a partial box model, software and
+byte-identical GPU paint, PNG images, hit testing, accessibility
+groundwork, a Boa-based JS runtime with a small DOM API, an explicit
+GET-only fetcher, in-memory storage, and wasmi-based WASM computation.
+
+Known gaps are listed in [docs/limitations.md](docs/limitations.md):
+no full standards conformance, no process sandbox, no script execution
+budget, no form submission/overflow/scrolling, no extensions, no
+Android backend. Linux/macOS CI jobs are defined but not yet verified
+remotely; Windows is verified locally.
 
 **Engine pipeline:** HTML → DOM → CSS subset → style → layout → display
 list → software raster or GPU compositor, with inline scripts before

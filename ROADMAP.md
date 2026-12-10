@@ -1,5 +1,11 @@
 # Rustium Roadmap
 
+Milestone v0.1.0: public technical release prepared 2026-12-10. See
+`docs/audit/V0.1.0_AUDIT.md`, `docs/baselines/v0.1.0.md`,
+`docs/limitations.md` and `docs/next-milestone.md`. Version tag v0.1.0
+was chosen by the project owner; the pre-release workspace version was
+0.2.0 and was deliberately lowered for this tag.
+
 Status: living document. Phases are small, deliver compiling code with tests
 and documentation, and end with explicit exit criteria. No phase starts
 without the previous phase's criteria being met.

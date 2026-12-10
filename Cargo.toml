@@ -26,7 +26,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.1.0"
 edition = "2024"
 # Declared MSRV (not a toolchain pin; `rust-toolchain.toml` pins `stable`).
 # 1.91 since Phase 6: `boa_engine` 0.22 (ADR-0012) declares rust-version

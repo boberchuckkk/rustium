@@ -2596,7 +2596,7 @@ dependencies = [
 
 [[package]]
 name = "rustium-bench"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "criterion",
  "png",
@@ -2618,7 +2618,7 @@ dependencies = [
 
 [[package]]
 name = "rustium-conformance"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "rustium-core",
  "rustium-css",
@@ -2629,28 +2629,28 @@ dependencies = [
 
 [[package]]
 name = "rustium-core"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "rustium-css"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "rustium-core",
 ]
 
 [[package]]
 name = "rustium-dom"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "rustium-core",
 ]
 
 [[package]]
 name = "rustium-fuzz"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "rustium-css",
  "rustium-html",
@@ -2661,7 +2661,7 @@ dependencies = [
 
 [[package]]
 name = "rustium-html"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "html5ever",
  "rustium-core",
@@ -2671,7 +2671,7 @@ dependencies = [
 
 [[package]]
 name = "rustium-image"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "png",
  "rustium-core",
@@ -2679,7 +2679,7 @@ dependencies = [
 
 [[package]]
 name = "rustium-integration"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -2705,7 +2705,7 @@ dependencies = [
 
 [[package]]
 name = "rustium-js"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "boa_engine",
  "rustium-core",
@@ -2713,7 +2713,7 @@ dependencies = [
 
 [[package]]
 name = "rustium-layout"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "rustium-core",
  "rustium-css",
@@ -2726,7 +2726,7 @@ dependencies = [
 
 [[package]]
 name = "rustium-network"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -2739,7 +2739,7 @@ dependencies = [
 
 [[package]]
 name = "rustium-platform"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "raw-window-handle",
  "rustium-core",
@@ -2748,7 +2748,7 @@ dependencies = [
 
 [[package]]
 name = "rustium-renderer"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "png",
  "pollster",
@@ -2762,7 +2762,7 @@ dependencies = [
 
 [[package]]
 name = "rustium-security"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "rustium-core",
  "url",
@@ -2770,7 +2770,7 @@ dependencies = [
 
 [[package]]
 name = "rustium-shell"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "rustium-core",
  "rustium-css",
@@ -2786,7 +2786,7 @@ dependencies = [
 
 [[package]]
 name = "rustium-storage"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "rustium-core",
  "rustium-network",
@@ -2796,7 +2796,7 @@ dependencies = [
 
 [[package]]
 name = "rustium-style"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "rustium-core",
  "rustium-css",
@@ -2805,7 +2805,7 @@ dependencies = [
 
 [[package]]
 name = "rustium-test-browser"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "rustium-core",
  "rustium-html",
@@ -2823,7 +2823,7 @@ dependencies = [
 
 [[package]]
 name = "rustium-text"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "rustium-core",
@@ -2831,7 +2831,7 @@ dependencies = [
 
 [[package]]
 name = "rustium-wasm"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "rustium-core",
  "wasmi",
@@ -2839,7 +2839,7 @@ dependencies = [
 
 [[package]]
 name = "rustium-webapi"
-version = "0.2.0"
+version = "0.1.0"
 dependencies = [
  "rustium-core",
  "rustium-css",

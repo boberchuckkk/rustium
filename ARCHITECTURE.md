@@ -36,7 +36,7 @@ Non-goals:
 The engine is a Cargo workspace. Each crate owns one stage of the pipeline
 and a clear API surface. Crates are versioned in lockstep with the workspace.
 
-| Crate                 | Responsibility                                                            | Status (Phase 5)      |
+| Crate                 | Responsibility                                                            | Status (v0.1.0)  |
 |-----------------------|---------------------------------------------------------------------------|-----------------------|
 | `rustium-core`        | Versioning, engine-wide error model, cross-cutting primitives             | implemented (minimal) |
 | `rustium-html`        | HTML tokenization and tree construction                                   | implemented (Phase 2: full html5ever tree construction, namespaces, DOCTYPE, template contents, fragment parsing; conformance corpus 94% of runnable) |
@@ -46,8 +46,6 @@ and a clear API surface. Crates are versioned in lockstep with the workspace.
 | `rustium-text`        | Font data, metrics, measurement, whitespace, bidi groundwork, glyph rasterization | implemented (Phase 4: embedded Go Regular font via `ab_glyph`, ADR-0009) |
 | `rustium-layout`      | Box tree, block/inline/flex/grid layout, fragmentation                    | implemented (Phase 4 block+inline; Phase 9 flex + equal-column grid, PNG hit map, ADR-0015/0016/0018; gaps/spanning still future) |
 | `rustium-renderer`    | Display list consumption, painting, presentation                          | implemented (Phase 4: software raster + anti-aliased real-font glyphs; Phase 5: GPU compositor over `wgpu` compute — ADR-0010 — byte-identical to the software path, plus surface presentation) |
-         │                  │                     │                │
-         │                  │                     ▼                ▼
 | `rustium-network`     | HTTP(S) fetch pipeline, cache hooks                                       | implemented (Phase 7: GET-only synchronous fetcher, policy PEP, ADR-0013) |
 | `rustium-storage`     | HTTP cache, cookies, future site storage                                  | implemented (Phase 7: in-memory HttpCache + CookieJar, ADR-0013) |
 | `rustium-security`    | Origin model, CSP hooks, sandbox boundaries                               | implemented (Phase 7 origin + fetch PEP; Phase 8 CSP PEP and shared origin parser, ADR-0014) |
@@ -72,28 +70,8 @@ Crate-to-crate dependencies are explicit, acyclic and reviewed. The intended
 data-flow edges (implemented incrementally as crates gain content):
 
 ```text
-                    ┌───────────────┐
-                    │ rustium-core  │  (dependency root; depends on nothing)
-                    └──────┬────────┘
-        ┌──────────────────┼───────────────────────────────┐
-        ▼                  ▼                               ▼
   rustium-html        rustium-css                     rustium-platform
-        │                  │                               │
-        ▼                  ▼                               ▼
-  rustium-dom ──────▶ rustium-style ─────▶ rustium-layout ────▶ rustium-renderer
-        │                  │                     │                │        │
-        │                  │                     ▼                ▼        ▼
-        │                  │              rustium-text (font       rustium-platform
-        │                  │              data, metrics,          (window boundary
-        │                  │              measurement;            trait; winit behind
-        │                  │              ADR-0009)                 a feature; ADR-0010)
-        ▼                  │
-  rustium-js ───▶ rustium-webapi ───▶ rustium-dom (events)
-  rustium-network ◀─── rustium-storage (implements CacheStore)
   rustium-security (consulted by network, dom, webapi, js)
-                    ┌──────────────┴─────────────┐
-                    ▼                            ▼
-              rustium-shell ──────────────▶ (engine consumers:
               assembles everything above      test browser, future UI)
 ```
 
@@ -133,12 +111,6 @@ The pipeline is documented in detail in [docs/pipeline.md](docs/pipeline.md).
 Summary:
 
 ```text
-bytes ──▶ HTML parser ──▶ DOM ──▶ CSS parse ──▶ selector matching ──▶ cascade
-                                                                     │
-     display list ◀── layout (box tree, geometry) ◀── computed styles
-            │
-            ▼
-      renderer (raster/GPU paint) ──▶ surface or image
 ```
 
 Key properties:
@@ -194,33 +166,6 @@ Enforced in CI and code review, detailed in [SECURITY.md](SECURITY.md):
 
 ```text
 rustium/
-├── Cargo.toml              # workspace manifest, shared deps, lint policy
-├── rustfmt.toml            # formatting policy (CI-enforced)
-├── deny.toml               # license/source policy (cargo-deny)
-├── rust-toolchain.toml     # stable channel pin (does not alter user toolchain)
-├── ARCHITECTURE.md         # this document
-├── ROADMAP.md              # phased delivery plan and exit criteria
-├── SECURITY.md             # security and privacy policy
-├── MEMORY.md               # memory & performance philosophy
-├── CODE_STYLE.md           # naming conventions and coding standards
-├── LICENSE-MIT / LICENSE-APACHE
-├── apps/
-│   └── rustium-test-browser/   # diagnostic binary
-├── benches/
-│   └── rustium-bench/          # criterion benchmark suite
-├── crates/                     # the engine crates (see §2)
-├── docs/
-│   ├── adr/                    # Architecture Decision Records
-│   ├── baselines/              # per-phase recorded benchmark baselines
-│   ├── conformance/            # conformance corpus reports (per corpus)
-│   ├── js-integration.md       # JavaScript integration strategy
-│   ├── pipeline.md             # HTML→DOM→CSS→Style→Layout→DisplayList→Renderer
-│   ├── dependencies.md         # dependency selection policy
-│   └── benchmarks.md           # benchmark structure and methodology
-├── tests/
-│   ├── conformance/             # conformance harness + vendored corpora
-│   └── integration/            # workspace-level integration tests
-└── .github/workflows/ci.yml    # cross-platform CI
 ```
 
 ## 9. Build, test, benchmark

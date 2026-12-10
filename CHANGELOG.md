@@ -1,0 +1,45 @@
+# Changelog
+
+All notable changes to Rustium are recorded here. The format follows
+Keep a Changelog; versions follow Semantic Versioning.
+
+## v0.1.0 — 2026-12-10 (public technical release)
+
+First public technical milestone. The workspace version was deliberately
+lowered from the pre-release 0.2.0 to 0.1.0 for this tag; historical
+baselines retain the version string they recorded at the time.
+
+### Added
+
+- Modular Rust workspace (17 engine crates) with `unsafe_code = "forbid"`,
+  shared dependency policy and ADR-driven architecture.
+- HTML parsing via html5ever, DOM tree + mutation + event registry;
+  CSS parser, cascade, specificity, inheritance; block/inline/flex/grid
+  layout; box-model subset (`width`/`height`/border/box-sizing`).
+- Software rasterizer and wgpu compute compositor with byte-identical
+  output, PNG image decoding, hit testing and derived accessibility tree.
+- Boa-based JavaScript runtime with isolated realms, DOM Web APIs and
+  CSP policy enforcement; wasmi-based sandboxed WASM computation.
+- GET-only fetch pipeline with origin policy, in-memory cache/cookies,
+  deterministic fuzz harnesses and criterion baselines.
+- Cross-platform CI workflow (Windows/Linux/macOS), opt-in GPU parity job.
+
+### Changed
+
+- Stabilization: DOM cycle rejection, PNG dimension limits, canvas size
+  validation, local image path containment.
+- Documentation: audit, JS API audit, per-stage baselines, threat model.
+
+### Known limitations
+
+See `docs/limitations.md`. No claim of full HTML/CSS/ECMAScript
+conformance, process sandbox, platform-native accessibility, extension
+support or Android availability is made.
+
+### Verification
+
+- `cargo test --workspace -j 1`: 0 failures (212+ tests);
+- GPU parity: 6/6 with `--ignored` on a machine with a wgpu adapter;
+- `cargo clippy --workspace --all-targets -j 1 -- -D warnings`: clean;
+- `cargo fmt --all --check`: clean;
+- fuzz harnesses (`parser`, `network`, `css`) completed without panics.
