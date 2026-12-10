@@ -1,0 +1,45 @@
+name: Rustium CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  desktop:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Build
+        run: cargo build --workspace
+      - name: Tests (no GPU adapter required)
+        run: cargo test --workspace
+      - name: Fuzz harnesses (deterministic)
+        run: cargo run -p rustium-fuzz -- all 2000 3
+
+  gpu-parity:
+    name: GPU parity (opt-in)
+    runs-on: windows-latest
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: GPU parity tests
+        env:
+          # Only run where a wgpu adapter is actually available.
+          RUSTIUM_GPU_TESTS: "1"
+        run: cargo test -p rustium-integration --test gpu_parity -- --ignored

@@ -57,26 +57,31 @@ fn assert_gpu_parity(fixture: &str) {
 }
 
 #[test]
+#[ignore = "requires a wgpu adapter; run with --ignored"]
 fn gpu_parity_hello() {
     assert_gpu_parity("hello.html");
 }
 
 #[test]
+#[ignore = "requires a wgpu adapter; run with --ignored"]
 fn gpu_parity_colors() {
     assert_gpu_parity("colors.html");
 }
 
 #[test]
+#[ignore = "requires a wgpu adapter; run with --ignored"]
 fn gpu_parity_wrapping() {
     assert_gpu_parity("wrapping.html");
 }
 
 #[test]
+#[ignore = "requires a wgpu adapter; run with --ignored"]
 fn gpu_parity_inline() {
     assert_gpu_parity("inline.html");
 }
 
 #[test]
+#[ignore = "requires a wgpu adapter; run with --ignored"]
 fn gpu_parity_synthetic_100_blocks() {
     // A dense synthetic page (the benchmark-corpus shape): rects and
     // wrapped text lines, well beyond the golden fixtures' coverage.
@@ -141,6 +146,7 @@ impl ImageResolver for FixedImage {
 }
 
 #[test]
+#[ignore = "requires a wgpu adapter; run with --ignored"]
 fn gpu_parity_image_blits() {
     let html = "<!DOCTYPE html><html><body>\
         <img src=\"fixed.png\"><p>after image</p></body></html>";

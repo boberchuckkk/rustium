@@ -29,7 +29,7 @@ documented justification for each.
 | `benches/rustium-bench`      | Criterion benchmark suite                           |
 | `tests/integration`          | Workspace-level integration tests                   |
 | `docs/`                      | Architecture documents, ADRs, strategies            |
-| `.github/workflows/ci.yml`   | Cross-platform CI (Windows/Linux/macOS + Android check) |
+| `.github/workflows/ci.yml`   | Cross-platform CI workflow (Windows/Linux/macOS; GPU parity opt-in) |
 
 Key documents:
 
@@ -54,6 +54,7 @@ cargo run -p rustium-fuzz -- all 2000 3   # stable fuzz harnesses
 cargo run -p rustium-test-browser  # diagnostic binary
 cargo run -p rustium-test-browser -- --version
 cargo run -p rustium-test-browser -- fetch https://example.com/ out.bin
+cargo test -p rustium-integration --test gpu_parity -- --ignored  # needs a wgpu adapter
 ```
 
 ## Current status
