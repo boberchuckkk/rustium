@@ -2599,6 +2599,7 @@ name = "rustium-bench"
 version = "0.2.0"
 dependencies = [
  "criterion",
+ "png",
  "rustium-core",
  "rustium-css",
  "rustium-dom",

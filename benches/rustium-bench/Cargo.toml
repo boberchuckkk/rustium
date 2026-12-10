@@ -17,6 +17,7 @@ rustium-layout = { workspace = true }
 criterion = { workspace = true }
 rustium-css = { workspace = true }
 rustium-dom = { workspace = true }
+png = { workspace = true }
 rustium-html = { workspace = true }
 rustium-image = { workspace = true }
 rustium-layout = { workspace = true }

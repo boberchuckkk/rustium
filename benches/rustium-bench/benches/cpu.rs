@@ -94,6 +94,42 @@ fn bench_stages(c: &mut Criterion) {
     });
 }
 
+fn bench_dom_and_image(c: &mut Criterion) {
+    let mut tree = rustium_dom::Tree::new();
+    let parent = tree.create_element("div", Vec::new());
+    let children: Vec<_> = (0..100)
+        .map(|_| tree.create_element("span", Vec::new()))
+        .collect();
+    c.bench_function("cpu/dom/append_detach_100", |b| {
+        b.iter(|| {
+            for child in &children {
+                tree.append(parent, *child);
+            }
+            for child in &children {
+                tree.detach(*child);
+            }
+            black_box(tree.children(parent).len());
+        });
+    });
+
+    let mut encoded = Vec::new();
+    {
+        let mut png_encoder = png::Encoder::new(&mut encoded, 1, 1);
+        png_encoder.set_color(png::ColorType::Rgba);
+        png_encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = png_encoder.write_header().expect("png header");
+        writer
+            .write_image_data(&[10, 20, 30, 255])
+            .expect("png data");
+    }
+    c.bench_function("cpu/image/decode_1x1", |b| {
+        b.iter(|| {
+            let image = rustium_image::decode_png(black_box(&encoded)).expect("decode");
+            black_box(image.pixels.len());
+        });
+    });
+}
+
 /// Fragment parsing (`innerHTML`-style): the Phase 2 fragment API over
 /// HTML, SVG and `MathML` contexts.
 fn bench_flex_layout(c: &mut Criterion) {
@@ -311,6 +347,7 @@ criterion_group!(
     benches,
     bench_full_pipeline,
     bench_stages,
+    bench_dom_and_image,
     bench_flex_layout,
     bench_text,
     bench_fragments,
