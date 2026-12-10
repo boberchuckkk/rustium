@@ -284,6 +284,48 @@ impl DomBridge {
                         None => Value::Null,
                     });
                 }
+                "title" => {
+                    let title = {
+                        let state = self.state.borrow();
+                        let document = state.tree.document();
+                        state.tree.descendants(document).find(|&node| {
+                            state
+                                .tree
+                                .element(node)
+                                .is_some_and(|element| element.local_name == "title")
+                        })
+                    };
+                    return Ok(match title {
+                        Some(node) => Value::String(self.collect_text(node)),
+                        None => Value::String(String::new()),
+                    });
+                }
+                "setTitle" => {
+                    let value = arg_str(args, 0, "title")?;
+                    let mut state = self.state.borrow_mut();
+                    let document = state.tree.document();
+                    let title = state.tree.descendants(document).find(|&node| {
+                        state
+                            .tree
+                            .element(node)
+                            .is_some_and(|element| element.local_name == "title")
+                    });
+                    if let Some(node) = title {
+                        state.tree.set_text_content(node, value);
+                    } else {
+                        let head = state.tree.descendants(document).find(|&node| {
+                            state
+                                .tree
+                                .element(node)
+                                .is_some_and(|element| element.local_name == "head")
+                        });
+                        let head = head.unwrap_or(document);
+                        let title_node = state.tree.create_element("title", Vec::new());
+                        state.tree.append(head, title_node);
+                        state.tree.set_text_content(title_node, value);
+                    }
+                    return Ok(Value::Undefined);
+                }
                 "addEventListener" => {
                     let type_name = arg_str(args, 1, "addEventListener")?;
                     let document = self.state.borrow().tree.document();
@@ -622,7 +664,7 @@ const DOCUMENT_METHODS: &[&str] = &[
     "body",
     "addEventListener",
 ];
-const DOCUMENT_PROPERTIES: &[&str] = &[];
+const DOCUMENT_PROPERTIES: &[&str] = &["title"];
 const ELEMENT_METHODS: &[&str] = &[
     "getAttribute",
     "setAttribute",
@@ -1079,6 +1121,30 @@ mod tests {
         assert!(tree.attribute(by_id("box"), "checked").is_some());
         assert!(tree.attribute(by_id("a"), "checked").is_none());
         assert!(tree.attribute(by_id("b"), "checked").is_some());
+    }
+
+    #[test]
+    fn document_title_get_and_set() {
+        let html = "<!DOCTYPE html><html><head><title>Old</title></head><body></body></html>";
+        let parsed = parse_document(html).expect("parse");
+        let state = Rc::new(RefCell::new(DomState::new(parsed.tree.clone())));
+        let mut runtime = ScriptRuntime::new(state).expect("runtime");
+        assert_eq!(
+            runtime.runtime.eval("document.title").expect("read title"),
+            rustium_js::Value::String("Old".to_owned())
+        );
+        runtime
+            .execute("document.title = 'New';")
+            .expect("set title");
+        assert_eq!(
+            runtime.runtime.eval("document.title").expect("read title"),
+            rustium_js::Value::String("New".to_owned())
+        );
+        let tree = runtime.tree();
+        assert!(
+            tree.descendants(tree.document())
+                .any(|node| tree.text(node) == Some("New"))
+        );
     }
 
     #[test]

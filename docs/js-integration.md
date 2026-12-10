@@ -120,8 +120,10 @@ before style recalc/layout/paint.
 Supported script surface:
 
 - globals `window`, `document`;
-- `document.getElementById(id)`, `document.createElement(tag)`,
-  `document.body`, `document.addEventListener(type, fn)`;
+- `document.getElementById(id)`, `document.querySelector(sel)`,
+  `document.querySelectorAll(sel)`, `document.title`,
+  `document.createElement(tag)`, `document.body`,
+  `document.addEventListener(type, fn)`;
 - element properties `textContent`, `id`, `className`, `tagName`
   (read-only), methods `getAttribute`, `setAttribute`, `appendChild`,
   `addEventListener(type, fn)`;

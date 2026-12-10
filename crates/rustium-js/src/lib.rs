@@ -351,6 +351,7 @@ fn build_host_object(
             "id" => "setId",
             "className" => "setClassName",
             "tagName" => "setTagName",
+            "title" => "setTitle",
             other => other,
         };
         let setter = bridge_method(handle, setter_method);
