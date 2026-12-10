@@ -1,0 +1,11 @@
+# Rustium sources must keep LF line endings on every platform:
+# rustfmt.toml sets newline_style = "Unix" and CI enforces fmt --check.
+* text=auto eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.wgsl text eol=lf
+*.html text eol=lf
+*.dat -text
+*.png binary
