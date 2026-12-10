@@ -74,8 +74,8 @@ GET-only fetcher, in-memory storage, and wasmi-based WASM computation.
 Known gaps are listed in [docs/limitations.md](docs/limitations.md):
 no full standards conformance, no process sandbox, no script execution
 budget, no form submission/overflow/scrolling, no extensions, no
-Android backend. Linux/macOS CI jobs are defined but not yet verified
-remotely; Windows is verified locally.
+Android backend. CI is green on Windows, Linux and macOS (run
+`48621911266`); GPU parity is opt-in on a machine with a wgpu adapter.
 
 **Engine pipeline:** HTML → DOM → CSS subset → style → layout → display
 list → software raster or GPU compositor, with inline scripts before
