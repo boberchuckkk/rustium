@@ -22,7 +22,10 @@ allow = [
 confidence-threshold = 0.93
 
 [bans]
-multiple-versions = "warn"
+# Duplicate transitive versions come from winit/obj* and wgpu/naga stacks.
+# They are reviewed in docs/dependencies.md and are not a source/license
+# policy violation; the blocking gate must be reproducible across CI.
+multiple-versions = "allow"
 wildcards = "deny"
 
 [sources]

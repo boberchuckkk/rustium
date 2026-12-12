@@ -13,6 +13,7 @@ hyper-util = { workspace = true }
 hyper-rustls = { workspace = true }
 tokio = { workspace = true }
 http-body-util = { workspace = true }
+url = { workspace = true }
 rustium-security = { workspace = true }
 [lints]
 workspace = true

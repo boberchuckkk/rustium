@@ -3,6 +3,41 @@
 All notable changes to Rustium are recorded here. The format follows
 Keep a Changelog; versions follow Semantic Versioning.
 
+## [Unreleased]
+
+### Added
+
+- Engine-neutral `JsLimits` and `JsRuntime::with_limits` in
+  `rustium-js`; `JsRuntime::new()` now applies a finite default loop
+  budget (ADR-0032).
+- `CspPolicy::from_headers`/`intersect`, shell `DocumentSecurity` and
+  `*_with_security` rendering/session entry points (ADR-0033).
+- `RedirectPolicy` and `Fetcher::fetch_with_redirects` with per-hop PEP
+  checks and a five-hop default limit (ADR-0034).
+- `CancelToken`, `Fetcher::fetch_with_cancel` and
+  `fetch_with_redirects_and_cancel` for cooperative cancellation
+  (ADR-0035).
+- `StoragePartition`, `PartitionedHttpCache` and
+  `CookieJar::for_partition` for origin-scoped document storage
+  (ADR-0036).
+- Blocking `cargo-deny` CI job for licenses, sources and bans.
+- No version tag is associated with these changes.
+
+### Changed
+
+- **Compatibility note:** scripts that legitimately execute more than
+  1,000,000 loop iterations in one evaluation now fail with
+  `Error::Js` instead of running unbounded. The default is deliberately
+  finite; embedders can configure it through `JsLimits`.
+- **Compatibility note:** `Fetcher::fetch` still returns 3xx responses
+  unchanged. Redirect following is opt-in through `fetch_with_redirects`;
+  callers that need it must migrate explicitly.
+
+### Documentation
+
+- Next-milestone audit and reconciliation of CI, `cargo-deny`, box-model,
+  conformance and security claims.
+
 ## v0.1.0 — 2026-12-10 (public technical release)
 
 First public technical milestone. The workspace version was deliberately

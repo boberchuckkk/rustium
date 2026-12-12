@@ -1,8 +1,11 @@
 # Rustium Threat Model (Phase 8 review)
 
-Date: 2026-11-18. Status: reviewed against the Phase 0–8 implementation
-by the engineering work on this repository. This is **not** an external
-security audit and makes no claim of certification.
+Date: 2026-11-18 (Phase 0–8 review); refreshed 2026-12-11 for v0.1.0.
+Status: living document, reviewed against the released implementation and
+the next-milestone audit in `docs/audit/NEXT_MILESTONE_AUDIT.md`. This is
+**not** an external security audit and makes no claim of certification.
+The residual risks below describe v0.1.0; P0 findings from that audit are
+being addressed incrementally and will update this file as they land.
 
 ## 1. Assets
 
@@ -61,19 +64,34 @@ silent wrong result.
 
 ## 5. Residual risks (not mitigated in Phase 8)
 
-- **No execution budget for scripts:** an infinite loop hangs one page.
-- **No CSP response-header support:** only `<meta http-equiv>` is read;
-  HTTP headers are not wired into the document policy yet.
+- **No preemptive execution budget or wall-clock watchdog:** scripts now
+  have a finite cooperative VM budget (ADR-0032), but a blocking host
+  callback or native operation outside the VM is not preempted; process
+  isolation still does not exist.
+- **CSP coverage is partial:** headers are now parsed and intersected
+  with meta policies (ADR-0033), but the directive grammar is still a
+  small fail-closed subset. Response headers only reach the policy when
+  the embedder passes them into `DocumentSecurity`.
 - **No process isolation / sandbox:** script shares the process with
   the engine; cross-origin process separation is a later milestone.
+  Documents do have distinct origins and partitioned logical storage
+  (ADR-0036), but this is not an isolated-world or OS-process boundary.
+- **Redirect following is opt-in:** `fetch_with_redirects` re-checks
+  policy on every hop (ADR-0034), but code that calls plain `fetch`
+  still sees 3xx as a normal response; consumers must choose the
+  bounded API.
+- **Cancellation is cooperative:** `CancelToken` (ADR-0035) stops
+  network waits promptly, but it cannot preempt code blocked inside a
+  native/host callback outside the Tokio wait points.
 - **Partial CSP/cookie conformance:** directive and attribute sets are
   deliberately small; unsupported syntax fails closed.
 - **No third-party resource blocking beyond the implemented fetch/DOM
   paths:** the engine does not load subresources yet, so there is no
   surface for `<img src>`/CSS URL fetches. When those land, they must
   go through the same PEP.
-- **`cargo-deny` not installed locally:** the license/source audit is
-  manual for this phase and CI remains advisory (see phase8 baseline).
+- **Supply chain:** the license/source allow-list is now enforced by a
+  blocking CI job. Earlier manual/advisory status is historical and
+  recorded in `docs/baselines/phase8.md`.
 
 ## 6. Review outcome
 

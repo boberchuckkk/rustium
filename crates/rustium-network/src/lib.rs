@@ -9,6 +9,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use http_body_util::{BodyExt, Full};
@@ -46,6 +47,63 @@ impl Request {
             method: "GET".to_owned(),
             headers: Vec::new(),
         }
+    }
+}
+
+/// Engine-neutral cancellation handle for one or more fetches (ADR-0035).
+///
+/// Cloning shares the same flag; cancellation is idempotent. No Tokio,
+/// hyper or other async type crosses this boundary.
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl CancelToken {
+    /// Creates an uncancelled token.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Requests cancellation of every fetch using this token.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    /// Whether cancellation has been requested.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+
+/// Policy for opt-in redirect following (ADR-0034).
+///
+/// Each hop is treated as a fresh request: the URL is policy-checked
+/// again and no headers from the original request are forwarded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RedirectPolicy {
+    max_hops: u8,
+}
+
+impl Default for RedirectPolicy {
+    fn default() -> Self {
+        Self { max_hops: 5 }
+    }
+}
+
+impl RedirectPolicy {
+    /// Creates a policy allowing at most `max_hops` redirect hops.
+    #[must_use]
+    pub const fn new(max_hops: u8) -> Self {
+        Self { max_hops }
+    }
+
+    /// Maximum number of followed redirects.
+    #[must_use]
+    pub const fn max_hops(&self) -> u8 {
+        self.max_hops
     }
 }
 
@@ -147,6 +205,14 @@ pub enum FetchError {
     Transport(String),
     /// A method or feature not implemented in Phase 7.
     Unsupported(String),
+    /// A redirect chain exceeded the configured hop limit.
+    RedirectLimit(u8),
+    /// A 3xx response did not carry a `Location` header.
+    RedirectWithoutLocation,
+    /// A `Location` value could not be resolved to a fetchable URL.
+    InvalidRedirectLocation(String),
+    /// The caller cancelled the request before it completed.
+    Cancelled,
 }
 
 impl fmt::Display for FetchError {
@@ -156,6 +222,12 @@ impl fmt::Display for FetchError {
             Self::InvalidUrl(message) => write!(f, "invalid URL: {message}"),
             Self::Transport(message) => write!(f, "fetch transport error: {message}"),
             Self::Unsupported(message) => write!(f, "fetch not implemented: {message}"),
+            Self::RedirectLimit(max) => write!(f, "redirect limit ({max} hops) exceeded"),
+            Self::RedirectWithoutLocation => f.write_str("redirect response has no Location"),
+            Self::InvalidRedirectLocation(message) => {
+                write!(f, "invalid redirect location: {message}")
+            }
+            Self::Cancelled => f.write_str("fetch cancelled by caller"),
         }
     }
 }
@@ -236,12 +308,117 @@ impl Fetcher {
         }
     }
 
-    /// Fetches a URL with GET.
+    /// Policy check for a redirect target (strict origin when third-party
+    /// blocking is enabled).
+    fn check_redirect_url(&self, url: &str) -> Result<(String, Origin), FetchError> {
+        let origin = Origin::parse(url)
+            .map_err(|error: PolicyError| FetchError::InvalidUrl(error.to_string()))?;
+        match self.policy.allows_redirect(&origin) {
+            FetchDecision::Allow => Ok((url.to_owned(), origin)),
+            FetchDecision::Deny(reason) => Err(FetchError::Denied(reason)),
+        }
+    }
+
+    /// Fetches a URL with GET. Redirects are **not** followed by this
+    /// entry point; this preserves the v0.1.0 behavior. Callers that
+    /// need a bounded redirect chain use [`Self::fetch_with_redirects`].
     ///
     /// # Errors
     /// Returns [`FetchError`] as [`Error::Io`] for policy denials,
     /// invalid URLs and transport failures.
     pub fn fetch(&self, request: &Request) -> Result<Response, Error> {
+        self.fetch_once(request, &CancelToken::new())
+    }
+
+    /// Fetches a URL with GET, checking `token` before I/O and while
+    /// waiting for a response/body (ADR-0035). Cancellation is reported
+    /// as a descriptive error; no background task is left behind.
+    ///
+    /// # Errors
+    /// Same as [`Self::fetch`], plus [`FetchError::Cancelled`].
+    pub fn fetch_with_cancel(
+        &self,
+        request: &Request,
+        token: &CancelToken,
+    ) -> Result<Response, Error> {
+        self.fetch_once(request, token)
+    }
+
+    /// Fetches a URL with GET, following at most
+    /// `redirects.max_hops()` 3xx responses (ADR-0034).
+    ///
+    /// Every hop gets a fresh `FetchPolicy`/origin check before a socket
+    /// is opened. Request headers are sent only on the first hop, so
+    /// `Cookie` and `Authorization` never cross an origin boundary.
+    /// `Response::url` is the URL of the final response.
+    ///
+    /// # Errors
+    /// Returns an error for policy denials, missing/invalid `Location`,
+    /// an exceeded hop limit, invalid URLs and transport failures.
+    pub fn fetch_with_redirects(
+        &self,
+        request: &Request,
+        redirects: RedirectPolicy,
+    ) -> Result<Response, Error> {
+        self.fetch_with_redirects_and_cancel(request, redirects, &CancelToken::new())
+    }
+
+    /// Redirect-following variant of [`Self::fetch_with_redirects`] that
+    /// also observes a cancellation token on every hop.
+    ///
+    /// # Errors
+    /// Same as [`Self::fetch_with_redirects`], plus cancellation.
+    pub fn fetch_with_redirects_and_cancel(
+        &self,
+        request: &Request,
+        redirects: RedirectPolicy,
+        token: &CancelToken,
+    ) -> Result<Response, Error> {
+        if token.is_cancelled() {
+            return Err(fetch_to_error(&FetchError::Cancelled));
+        }
+        if request.method != "GET" {
+            return Err(Error::NotImplemented("non-GET fetch methods"));
+        }
+        let mut url = request.url.clone();
+        let mut headers = request.headers.clone();
+        let mut hops = 0u8;
+        loop {
+            let hop_request = Request {
+                url: url.clone(),
+                method: "GET".to_owned(),
+                headers,
+            };
+            if token.is_cancelled() {
+                return Err(fetch_to_error(&FetchError::Cancelled));
+            }
+            let response = self.fetch_once(&hop_request, token)?;
+            if !(300..400).contains(&response.status) {
+                return Ok(response);
+            }
+            if hops >= redirects.max_hops() {
+                return Err(fetch_to_error(&FetchError::RedirectLimit(
+                    redirects.max_hops(),
+                )));
+            }
+            let location = response
+                .header("location")
+                .ok_or_else(|| fetch_to_error(&FetchError::RedirectWithoutLocation))?;
+            let next = resolve_location(&url, location).map_err(|error| fetch_to_error(&error))?;
+            // Fail closed before allocating a socket for the next hop.
+            self.check_redirect_url(&next)
+                .map_err(|error| fetch_to_error(&error))?;
+            url = next;
+            headers = Vec::new();
+            hops += 1;
+        }
+    }
+
+    /// One policy-checked request, without following redirects.
+    fn fetch_once(&self, request: &Request, token: &CancelToken) -> Result<Response, Error> {
+        if token.is_cancelled() {
+            return Err(fetch_to_error(&FetchError::Cancelled));
+        }
         if request.method != "GET" {
             return Err(Error::NotImplemented("non-GET fetch methods"));
         }
@@ -276,10 +453,15 @@ impl Fetcher {
                     .body(Full::<Bytes>::new(Bytes::new()))
                     .map_err(|error| FetchError::InvalidUrl(error.to_string()))?;
                 let future = self.client.request(request);
-                let response = tokio::time::timeout(REQUEST_TIMEOUT, future)
-                    .await
-                    .map_err(|_| FetchError::Transport("request timed out".to_owned()))?
-                    .map_err(|error| FetchError::Transport(error.to_string()))?;
+                let response = tokio::select! {
+                    biased;
+                    () = wait_for_cancellation(token) => return Err(FetchError::Cancelled),
+                    result = tokio::time::timeout(REQUEST_TIMEOUT, future) => {
+                        result
+                            .map_err(|_| FetchError::Transport("request timed out".to_owned()))?
+                            .map_err(|error| FetchError::Transport(error.to_string()))?
+                    }
+                };
                 let status = response.status().as_u16();
                 let headers: Vec<(String, String)> = response
                     .headers()
@@ -291,9 +473,13 @@ impl Fetcher {
                         )
                     })
                     .collect();
-                let body = collect_body(response.into_body())
-                    .await
-                    .map_err(|error| FetchError::Transport(error.to_string()))?;
+                let body = tokio::select! {
+                    biased;
+                    () = wait_for_cancellation(token) => return Err(FetchError::Cancelled),
+                    result = collect_body(response.into_body()) => {
+                        result.map_err(|error| FetchError::Transport(error.to_string()))?
+                    }
+                };
                 Ok::<Response, FetchError>(Response {
                     url,
                     status,
@@ -304,7 +490,10 @@ impl Fetcher {
             })
             .map_err(|error| fetch_to_error(&error))?;
 
+        // Only successful responses are cacheable; a cached redirect
+        // would bypass the per-hop policy checks on a later load.
         if let Some(cache) = &self.cache
+            && (200..300).contains(&response.status)
             && cache_lifetime(&response.headers).is_some()
         {
             let now = SystemTime::now();
@@ -334,6 +523,27 @@ impl Fetcher {
 async fn collect_body(body: Incoming) -> Result<Vec<u8>, hyper::Error> {
     let bytes = body.collect().await?.to_bytes();
     Ok(bytes.to_vec())
+}
+
+/// Resolves only when the caller cancels. Polling an `AtomicBool` avoids
+/// leaking Tokio-specific types into the public API.
+async fn wait_for_cancellation(token: &CancelToken) {
+    while !token.is_cancelled() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// Resolves a `Location` header against the current URL. Relative
+/// locations are supported; the result must be an `http`/`https` URL
+/// with a valid origin (ADR-0034).
+fn resolve_location(base: &str, location: &str) -> Result<String, FetchError> {
+    let base = url::Url::parse(base).map_err(|error| FetchError::InvalidUrl(error.to_string()))?;
+    let joined = base
+        .join(location)
+        .map_err(|error| FetchError::InvalidRedirectLocation(error.to_string()))?;
+    Origin::parse(joined.as_str())
+        .map_err(|error| FetchError::InvalidRedirectLocation(error.to_string()))?;
+    Ok(joined.to_string())
 }
 
 fn fetch_to_error(error: &FetchError) -> Error {
@@ -382,5 +592,30 @@ mod tests {
         let fetcher = Fetcher::new(FetchPolicy::new(None, false)).expect("fetcher");
         let error = fetcher.fetch(&request).unwrap_err();
         assert_eq!(error, Error::NotImplemented("non-GET fetch methods"));
+    }
+
+    #[test]
+    fn redirect_policy_default_is_bounded() {
+        assert_eq!(RedirectPolicy::default().max_hops(), 5);
+        assert_eq!(RedirectPolicy::new(0).max_hops(), 0);
+    }
+
+    #[test]
+    fn cancel_token_is_shared_and_idempotent() {
+        let token = CancelToken::new();
+        let clone = token.clone();
+        assert!(!token.is_cancelled());
+        clone.cancel();
+        assert!(token.is_cancelled());
+        clone.cancel();
+        assert!(token.is_cancelled());
+    }
+
+    #[test]
+    fn redirect_locations_resolve_and_are_scheme_checked() {
+        let next =
+            resolve_location("http://localhost:8080/a/b?x=1", "../c").expect("relative location");
+        assert_eq!(next, "http://localhost:8080/c");
+        assert!(resolve_location("http://localhost:8080/a", "file:///etc/passwd").is_err());
     }
 }

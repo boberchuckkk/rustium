@@ -31,6 +31,17 @@ jobs:
       - name: Fuzz harnesses (deterministic)
         run: cargo run -p rustium-fuzz -- all 2000 3
 
+  cargo-deny:
+    name: cargo-deny (blocking)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --locked --version 0.22.3
+      - name: License, source and ban policy
+        run: cargo deny check licenses sources bans
+
   gpu-parity:
     name: GPU parity (opt-in)
     runs-on: windows-latest

@@ -52,3 +52,8 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0029| Adopt wasmi as the WebAssembly runtime                | Accepted |
 | ADR-0030| Phase 9 checkbox/radio state                          | Accepted |
 | ADR-0031| v0.1.0 box model subset (width/height/border/box-sizing) | Accepted |
+| ADR-0032| JavaScript execution budget (finite Boa RuntimeLimits)     | Accepted |
+| ADR-0033| CSP response headers and document security context        | Accepted |
+| ADR-0034| Bounded redirect following with per-hop PEP checks         | Accepted |
+| ADR-0035| Explicit fetch cancellation (engine-neutral CancelToken)   | Accepted |
+| ADR-0036| Origin model and storage partitioning for documents        | Accepted |

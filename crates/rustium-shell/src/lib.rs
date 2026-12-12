@@ -18,16 +18,18 @@
 //! (parse → stylesheets → style recalc → layout → paint) for a static
 //! document. Incremental updates and scripting come later.
 
+pub mod security;
 pub mod session;
 
 use rustium_core::Result;
 use rustium_dom::{NodeKind, Tree};
 use rustium_layout::{DisplayList, Size};
 use rustium_security::{CspDirective, CspPolicy, Origin};
-use rustium_webapi::{DomPolicy, DomState, ScriptRuntime};
+use rustium_webapi::{DomState, ScriptRuntime};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+pub use security::DocumentSecurity;
 pub use session::PageSession;
 
 /// Version of the `rustium-shell` crate (equal to the workspace version).
@@ -138,13 +140,6 @@ pub(crate) fn document_csp(tree: &Tree) -> CspPolicy {
         }
     }
     CspPolicy::default()
-}
-
-/// The document origin used for `'self'` comparisons. Local files have
-/// no real origin in the diagnostic path; they are treated as
-/// `http://localhost` and this is documented in ADR-0014.
-pub(crate) fn document_origin() -> Origin {
-    Origin::parse("http://localhost").expect("valid diagnostic origin")
 }
 
 /// Resolves image sources without any automatic network access
@@ -271,15 +266,27 @@ fn decode_base64(input: &str) -> std::result::Result<Vec<u8>, String> {
 /// Returns [`rustium_core::Error`] for infrastructure failures (parse,
 /// external scripts, PNG encoding).
 pub fn render_page_with_scripts(html: &str, viewport: Size) -> Result<ScriptedPage> {
+    render_page_with_scripts_and_security(html, viewport, &DocumentSecurity::local_file())
+}
+
+/// Renders a scripted page with an explicit document security context.
+///
+/// The caller supplies the navigation origin and any CSP response
+/// headers; meta policies from the document are intersected with them
+/// (ADR-0033). The v0.1.0 entry point remains a thin wrapper over this
+/// function.
+///
+/// # Errors
+/// Returns [`rustium_core::Error`] for infrastructure failures.
+pub fn render_page_with_scripts_and_security(
+    html: &str,
+    viewport: Size,
+    security: &DocumentSecurity,
+) -> Result<ScriptedPage> {
     let parsed = rustium_html::parse_document(html)?;
+    let security = security.clone().with_meta_csp(&document_csp(&parsed.tree));
     let state = Rc::new(RefCell::new(DomState::new(parsed.tree.clone())));
-    let csp = document_csp(&parsed.tree);
-    let policy = DomPolicy {
-        document: document_origin(),
-        csp,
-        block_third_party: false,
-    };
-    let mut runtime = ScriptRuntime::with_policy(Rc::clone(&state), policy)?;
+    let mut runtime = ScriptRuntime::with_policy(Rc::clone(&state), security.dom_policy())?;
     let mut script_errors = Vec::new();
     for source in inline_scripts(&parsed.tree)? {
         if let Err(error) = runtime.execute(&source) {
@@ -331,15 +338,26 @@ pub fn render_page_with_images(
     viewport: Size,
     resolver: &dyn rustium_layout::ImageResolver,
 ) -> Result<ImagePage> {
+    render_page_with_images_and_security(html, viewport, &DocumentSecurity::local_file(), resolver)
+}
+
+/// Renders a scripted page with images under an explicit security
+/// context. The resolver remains caller-owned; use
+/// [`DocumentSecurity::image_resolver`] to build one that enforces the
+/// same CSP and origin.
+///
+/// # Errors
+/// Returns [`rustium_core::Error`] for infrastructure failures.
+pub fn render_page_with_images_and_security(
+    html: &str,
+    viewport: Size,
+    security: &DocumentSecurity,
+    resolver: &dyn rustium_layout::ImageResolver,
+) -> Result<ImagePage> {
     let parsed = rustium_html::parse_document(html)?;
+    let security = security.clone().with_meta_csp(&document_csp(&parsed.tree));
     let state = Rc::new(RefCell::new(DomState::new(parsed.tree.clone())));
-    let csp = document_csp(&parsed.tree);
-    let policy = DomPolicy {
-        document: document_origin(),
-        csp,
-        block_third_party: false,
-    };
-    let mut runtime = ScriptRuntime::with_policy(Rc::clone(&state), policy)?;
+    let mut runtime = ScriptRuntime::with_policy(Rc::clone(&state), security.dom_policy())?;
     let mut script_errors = Vec::new();
     for source in inline_scripts(&parsed.tree)? {
         if let Err(error) = runtime.execute(&source) {
@@ -583,6 +601,86 @@ mod tests {
         assert!(page.display_list.items.iter().any(
             |item| matches!(item, rustium_layout::DisplayItem::Text { text, .. } if text == "before")
         ));
+    }
+
+    #[test]
+    fn csp_response_header_blocks_inline_script() {
+        let html = "<!DOCTYPE html><html><body><p id=\"t\">before</p>\
+                    <script>document.getElementById('t').textContent = 'leaked';</script>\
+                    </body></html>";
+        let security = DocumentSecurity::local_file().with_response_headers(&[(
+            "content-security-policy".to_owned(),
+            "script-src 'none'".to_owned(),
+        )]);
+        let page = render_page_with_scripts_and_security(
+            html,
+            Size {
+                width: 200.0,
+                height: 100.0,
+            },
+            &security,
+        )
+        .expect("scripted render");
+        assert_eq!(page.script_errors.len(), 1);
+        assert!(page.script_errors[0].contains("blocked by CSP"));
+        assert!(page.display_list.items.iter().any(
+            |item| matches!(item, rustium_layout::DisplayItem::Text { text, .. } if text == "before")
+        ));
+    }
+
+    #[test]
+    fn csp_header_intersects_with_meta() {
+        let html = "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" \
+                    content=\"script-src 'self'\"></head><body>\
+                    <script>document.body.textContent = 'ran';</script></body></html>";
+        let security = DocumentSecurity::local_file().with_response_headers(&[(
+            "Content-Security-Policy".to_owned(),
+            "script-src 'none'".to_owned(),
+        )]);
+        let page = render_page_with_scripts_and_security(
+            html,
+            Size {
+                width: 200.0,
+                height: 100.0,
+            },
+            &security,
+        )
+        .expect("scripted render");
+        assert_eq!(page.script_errors.len(), 1);
+    }
+
+    #[test]
+    fn distinct_origins_keep_separate_realm_and_storage_partition() {
+        let a = DocumentSecurity::local_file()
+            .with_origin(Origin::parse("http://a.example").expect("origin"));
+        let b = DocumentSecurity::local_file()
+            .with_origin(Origin::parse("http://b.example").expect("origin"))
+            .with_block_third_party(true);
+        assert_ne!(a.storage_partition(), b.storage_partition());
+
+        let tree_a = rustium_html::parse_document("<a id=\"t\">a</a>")
+            .expect("parse")
+            .tree;
+        let tree_b = rustium_html::parse_document("<a id=\"t\">b</a>")
+            .expect("parse")
+            .tree;
+        let state_a = Rc::new(RefCell::new(DomState::new(tree_a)));
+        let state_b = Rc::new(RefCell::new(DomState::new(tree_b)));
+        let mut runtime_a =
+            ScriptRuntime::with_policy(Rc::clone(&state_a), a.dom_policy()).expect("runtime a");
+        let mut runtime_b =
+            ScriptRuntime::with_policy(Rc::clone(&state_b), b.dom_policy()).expect("runtime b");
+
+        runtime_a.execute("var secret = 42;").expect("script a");
+        runtime_b
+            .execute(
+                "if (typeof secret !== 'undefined') { throw new Error('cross-document leak'); }",
+            )
+            .expect("no cross-document state");
+        let error = runtime_b
+            .execute("document.getElementById('t').setAttribute('href', 'http://a.example/');")
+            .unwrap_err();
+        assert!(error.to_string().contains("blocked"), "{error}");
     }
 
     #[test]

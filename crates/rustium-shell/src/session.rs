@@ -11,9 +11,9 @@ use rustium_core::Result;
 use rustium_dom::NodeId;
 use rustium_html::ParsedDocument;
 use rustium_layout::{DisplayList, Size};
-use rustium_webapi::{DomPolicy, DomState, ScriptRuntime};
+use rustium_webapi::{DomState, ScriptRuntime};
 
-use crate::{ScriptedPage, document_csp, document_origin, inline_scripts};
+use crate::{DocumentSecurity, ScriptedPage, document_csp, inline_scripts};
 
 /// A live page with a persistent script runtime and painted snapshot.
 pub struct PageSession {
@@ -40,14 +40,24 @@ impl PageSession {
     /// Returns [`rustium_core::Error`] for infrastructure failures
     /// (parse, external scripts, PNG encoding).
     pub fn new(html: &str, viewport: Size) -> Result<Self> {
+        Self::new_with_security(html, viewport, DocumentSecurity::local_file())
+    }
+
+    /// Creates a session with an explicit navigation origin and CSP
+    /// response headers. Meta policies are intersected by the shell
+    /// (ADR-0033).
+    ///
+    /// # Errors
+    /// Returns [`rustium_core::Error`] for infrastructure failures.
+    pub fn new_with_security(
+        html: &str,
+        viewport: Size,
+        security: DocumentSecurity,
+    ) -> Result<Self> {
         let parsed = rustium_html::parse_document(html)?;
+        let security = security.with_meta_csp(&document_csp(&parsed.tree));
         let state = Rc::new(RefCell::new(DomState::new(parsed.tree.clone())));
-        let policy = DomPolicy {
-            document: document_origin(),
-            csp: document_csp(&parsed.tree),
-            block_third_party: false,
-        };
-        let mut runtime = ScriptRuntime::with_policy(Rc::clone(&state), policy)?;
+        let mut runtime = ScriptRuntime::with_policy(Rc::clone(&state), security.dom_policy())?;
         let mut script_errors = Vec::new();
         for source in inline_scripts(&parsed.tree)? {
             if let Err(error) = runtime.execute(&source) {

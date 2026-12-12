@@ -46,23 +46,23 @@ license = "MIT OR Apache-2.0"
 #   bundle analytics must not be added unless their behavior is fully
 #   understood and disabled.
 [workspace.dependencies]
-rustium-core = { path = "crates/rustium-core" }
-rustium-css = { path = "crates/rustium-css" }
-rustium-dom = { path = "crates/rustium-dom" }
-rustium-html = { path = "crates/rustium-html" }
-rustium-image = { path = "crates/rustium-image" }
-rustium-js = { path = "crates/rustium-js" }
-rustium-layout = { path = "crates/rustium-layout" }
-rustium-network = { path = "crates/rustium-network" }
-rustium-platform = { path = "crates/rustium-platform" }
-rustium-renderer = { path = "crates/rustium-renderer" }
-rustium-security = { path = "crates/rustium-security" }
-rustium-shell = { path = "crates/rustium-shell" }
-rustium-storage = { path = "crates/rustium-storage" }
-rustium-style = { path = "crates/rustium-style" }
-rustium-text = { path = "crates/rustium-text" }
-rustium-wasm = { path = "crates/rustium-wasm" }
-rustium-webapi = { path = "crates/rustium-webapi" }
+rustium-core = { version = "0.1.0", path = "crates/rustium-core" }
+rustium-css = { version = "0.1.0", path = "crates/rustium-css" }
+rustium-dom = { version = "0.1.0", path = "crates/rustium-dom" }
+rustium-html = { version = "0.1.0", path = "crates/rustium-html" }
+rustium-image = { version = "0.1.0", path = "crates/rustium-image" }
+rustium-js = { version = "0.1.0", path = "crates/rustium-js" }
+rustium-layout = { version = "0.1.0", path = "crates/rustium-layout" }
+rustium-network = { version = "0.1.0", path = "crates/rustium-network" }
+rustium-platform = { version = "0.1.0", path = "crates/rustium-platform" }
+rustium-renderer = { version = "0.1.0", path = "crates/rustium-renderer" }
+rustium-security = { version = "0.1.0", path = "crates/rustium-security" }
+rustium-shell = { version = "0.1.0", path = "crates/rustium-shell" }
+rustium-storage = { version = "0.1.0", path = "crates/rustium-storage" }
+rustium-style = { version = "0.1.0", path = "crates/rustium-style" }
+rustium-text = { version = "0.1.0", path = "crates/rustium-text" }
+rustium-wasm = { version = "0.1.0", path = "crates/rustium-wasm" }
+rustium-webapi = { version = "0.1.0", path = "crates/rustium-webapi" }
 
 # Error model used across all crates. Justification: de-facto standard,
 # zero-cost derive-based error types, no unsafe, no I/O, no telemetry.
@@ -92,7 +92,8 @@ ab_glyph = "0.2"
 # GPU rendering backend (ADR-0010, adopted 2026-11-16). Pure Rust, actively
 # maintained (30.0.2, 2026-11-12), MIT OR Apache-2.0, no network surface.
 # Used by the Phase 5 compute-shader compositor and surface presentation
-# in `rustium-renderer`. MSRV consequence: workspace `rust-version` = 1.87.
+# in `rustium-renderer`. The current workspace MSRV is 1.91 (set by
+# `boa_engine` 0.22, ADR-0012), not the wgpu-only value from ADR-0010.
 wgpu = "30"
 
 # Blocking on wgpu's asynchronous init in the renderer's synchronous paint
@@ -119,7 +120,7 @@ raw-window-handle = "0.6"
 hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "http2", "tokio"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["ring", "rustls-native-certs", "http1", "http2"] }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
 http-body-util = "0.1"
 url = "2"
 

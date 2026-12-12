@@ -72,10 +72,16 @@ groundwork, a Boa-based JS runtime with a small DOM API, an explicit
 GET-only fetcher, in-memory storage, and wasmi-based WASM computation.
 
 Known gaps are listed in [docs/limitations.md](docs/limitations.md):
-no full standards conformance, no process sandbox, no script execution
-budget, no form submission/overflow/scrolling, no extensions, no
-Android backend. CI is green on Windows, Linux and macOS (run
-`48621911266`); GPU parity is opt-in on a machine with a wgpu adapter.
+no full standards conformance, no process sandbox, no form
+submission/overflow/scrolling, no extensions, no Android backend. CI is
+green on Windows, Linux and macOS (run `48621911266`); GPU parity is
+opt-in on a machine with a wgpu adapter.
+
+**Unreleased:** the P0 hardening work adds a finite JS execution budget,
+CSP response headers, bounded redirects, fetch cancellation, origin-scoped
+storage partitions and a blocking `cargo-deny` CI job. It is not a new
+release or tag; see [docs/baselines/p0.md](docs/baselines/p0.md) and
+ADRs 0032–0036.
 
 **Engine pipeline:** HTML → DOM → CSS subset → style → layout → display
 list → software raster or GPU compositor, with inline scripts before

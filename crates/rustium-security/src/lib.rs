@@ -110,6 +110,43 @@ impl fmt::Display for Origin {
     }
 }
 
+/// The storage partition key of one browsing context (ADR-0036).
+///
+/// Storage is partitioned by the document's origin: two documents with
+/// different origins never see each other's cache entries or cookies.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StoragePartition {
+    origin: Origin,
+}
+
+impl StoragePartition {
+    /// Creates a partition for `origin`.
+    #[must_use]
+    pub fn new(origin: Origin) -> Self {
+        Self { origin }
+    }
+
+    /// Creates a partition for a borrowed origin.
+    #[must_use]
+    pub fn for_document(origin: &Origin) -> Self {
+        Self {
+            origin: origin.clone(),
+        }
+    }
+
+    /// Returns the partition's origin.
+    #[must_use]
+    pub const fn origin(&self) -> &Origin {
+        &self.origin
+    }
+}
+
+impl fmt::Display for StoragePartition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "partition:{}", self.origin)
+    }
+}
+
 /// Errors from origin construction and policy checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PolicyError {
@@ -190,6 +227,39 @@ impl CspSource {
     }
 }
 
+/// Intersects two CSP source lists. `None` means "directive absent";
+/// an empty or `'none'` list denies everything. Intersection is
+/// deliberately conservative: a source is kept only when the other
+/// list names the same expression.
+fn intersect_sources(
+    left: Option<&[CspSource]>,
+    right: Option<&[CspSource]>,
+) -> Option<Vec<CspSource>> {
+    match (left, right) {
+        (None, None) => None,
+        (Some(sources), None) | (None, Some(sources)) => Some(sources.to_vec()),
+        (Some(left), Some(right)) => {
+            let denies_all = left.is_empty()
+                || right.is_empty()
+                || left.iter().any(|source| matches!(source, CspSource::None))
+                || right.iter().any(|source| matches!(source, CspSource::None));
+            if denies_all {
+                return Some(vec![CspSource::None]);
+            }
+            let shared: Vec<CspSource> = left
+                .iter()
+                .filter(|source| right.contains(source))
+                .cloned()
+                .collect();
+            if shared.is_empty() {
+                Some(vec![CspSource::None])
+            } else {
+                Some(shared)
+            }
+        }
+    }
+}
+
 /// The CSP directive a check belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CspDirective {
@@ -203,10 +273,12 @@ pub enum CspDirective {
 
 /// A deliberately small Content Security Policy implementation.
 ///
-/// Supported directives: `default-src`, `script-src`, `connect-src`.
-/// Supported expressions: `'none'`, `'self'`, `*`, `http:`/`https:`
-/// and explicit origins. Unknown expressions deny (fail closed).
-/// A policy with no directives allows everything (no CSP present).
+/// Supported directives: `default-src`, `script-src`, `connect-src`,
+/// `img-src`. Supported expressions: `'none'`, `'self'`, `*`,
+/// `http:`/`https:` and explicit origins. Unknown expressions deny
+/// (fail closed). A policy with no directives allows everything
+/// (no CSP present). Header values are parsed by [`Self::from_headers`]
+/// and intersected with meta policies by the document security layer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CspPolicy {
     default: Option<Vec<CspSource>>,
@@ -237,6 +309,31 @@ impl CspPolicy {
             }
         }
         policy
+    }
+
+    /// Parses one or more `Content-Security-Policy` response header
+    /// values. Multiple headers are intersected: a source is allowed only
+    /// when every header that mentions the directive allows it (ADR-0033).
+    #[must_use]
+    pub fn from_headers<'a>(values: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut policy = Self::default();
+        for value in values {
+            policy = policy.intersect(&Self::from_meta(value));
+        }
+        policy
+    }
+
+    /// Intersects two policies. When only one policy mentions a
+    /// directive, that directive is inherited; when both mention it, the
+    /// allow-lists are intersected. Unknown expressions still fail closed.
+    #[must_use]
+    pub fn intersect(&self, other: &Self) -> Self {
+        Self {
+            default: intersect_sources(self.default.as_deref(), other.default.as_deref()),
+            script: intersect_sources(self.script.as_deref(), other.script.as_deref()),
+            connect: intersect_sources(self.connect.as_deref(), other.connect.as_deref()),
+            image: intersect_sources(self.image.as_deref(), other.image.as_deref()),
+        }
     }
 
     fn list(&self, directive: CspDirective) -> Option<&[CspSource]> {
@@ -312,6 +409,26 @@ impl FetchPolicy {
             block_third_party,
             csp,
         }
+    }
+
+    /// Checks a redirect target. Like [`Self::check`], but when
+    /// third-party blocking is enabled it requires the **same origin**
+    /// (scheme, host and port) instead of the looser same-site rule.
+    /// A redirect must not move a request to another origin even if the
+    /// host name is unchanged (ADR-0034).
+    #[must_use]
+    pub fn allows_redirect(&self, target: &Origin) -> FetchDecision {
+        let decision = self.check(target);
+        if decision != FetchDecision::Allow {
+            return decision;
+        }
+        if self.block_third_party
+            && let Some(top) = &self.top_level
+            && !top.same_origin(target)
+        {
+            return FetchDecision::Deny(DenyReason::ThirdParty);
+        }
+        decision
     }
 
     /// Checks `target`, returning a decision *before* any network I/O.
@@ -425,6 +542,25 @@ mod tests {
     }
 
     #[test]
+    fn redirects_require_exact_origin_when_blocking_third_parties() {
+        let top = origin("http", "localhost", 8080);
+        let policy = FetchPolicy::new(Some(top), true);
+        assert_eq!(
+            policy.check(&origin("http", "localhost", 9090)),
+            FetchDecision::Allow,
+            "same-site traffic is still allowed outside redirects"
+        );
+        assert_eq!(
+            policy.allows_redirect(&origin("http", "localhost", 9090)),
+            FetchDecision::Deny(DenyReason::ThirdParty)
+        );
+        assert_eq!(
+            policy.allows_redirect(&origin("http", "localhost", 8080)),
+            FetchDecision::Allow
+        );
+    }
+
+    #[test]
     fn strict_policy_denies_without_top_level_origin() {
         let policy = FetchPolicy::new(None, true);
         assert_eq!(
@@ -436,5 +572,42 @@ mod tests {
             permissive.check(&origin("http", "localhost", 80)),
             FetchDecision::Allow
         );
+    }
+
+    #[test]
+    fn response_header_csp_is_parsed_fail_closed() {
+        let document = origin("https", "app.example", 443);
+        let headers = CspPolicy::from_headers(["script-src 'none'"]);
+        assert!(!headers.allows_inline_script(&document));
+        let images = CspPolicy::from_headers(["img-src 'self'"]);
+        assert!(images.allows(
+            CspDirective::Image,
+            &document,
+            Some(&origin("https", "app.example", 443))
+        ));
+        assert!(!images.allows(
+            CspDirective::Image,
+            &document,
+            Some(&origin("https", "other.example", 443))
+        ));
+        // Multiple headers intersect; disjoint allow-lists deny.
+        let disjoint =
+            CspPolicy::from_headers(["script-src 'self'", "script-src https://a.example"]);
+        assert!(!disjoint.allows_inline_script(&document));
+    }
+
+    #[test]
+    fn meta_and_header_policies_intersect() {
+        let document = origin("https", "app.example", 443);
+        let meta = CspPolicy::from_meta("script-src 'self'; connect-src 'self'");
+        let header = CspPolicy::from_headers(["script-src 'none'"]);
+        let combined = meta.intersect(&header);
+        assert!(!combined.allows_inline_script(&document));
+        // connect-src is only present in the meta policy and is inherited.
+        assert!(combined.allows(
+            CspDirective::Connect,
+            &document,
+            Some(&origin("https", "app.example", 443))
+        ));
     }
 }

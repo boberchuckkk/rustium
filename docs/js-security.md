@@ -49,9 +49,12 @@ stack exists yet), and out-of-process isolation.
 
 ## 3. Limitations and residual risks
 
-- **No execution budget.** An infinite loop in a script hangs the
-  page: no watchdog or instruction limit is implemented. This is a
-  known gap, not a claim of safety.
+- **Cooperative execution budget (ADR-0032).** Each `JsRuntime` now has
+  finite Boa `RuntimeLimits` (1,000,000 loop iterations, recursion 512,
+  stack 10 KiB). Exhaustion becomes `JsError`/`Error::Js` and cannot be
+  swallowed by script `try`/`catch`. This is a VM-level budget, not a
+  wall-clock watchdog, preemptive interruption or process sandbox: host
+  functions that block outside the VM remain out of scope.
 - **No cross-origin policy yet.** There is no origin model wired into
   script execution; when networking (Phase 7) and multiple documents
   arrive, a separate runtime per document is the isolation boundary

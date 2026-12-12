@@ -28,7 +28,7 @@ use std::rc::{Rc, Weak};
 
 use boa_engine::{
     Context, JsNativeError, JsString, JsValue as BoaValue, NativeFunction, Source, js_string,
-    object::ObjectInitializer, property::Attribute,
+    object::ObjectInitializer, property::Attribute, vm::RuntimeLimits,
 };
 
 /// Version of the `rustium-js` crate (equal to the workspace version).
@@ -59,6 +59,77 @@ impl fmt::Display for JsError {
 }
 
 impl std::error::Error for JsError {}
+
+/// Default number of loop iterations allowed per script evaluation.
+///
+/// Finite by design: an unbounded loop in hostile input must not be able
+/// to occupy the engine thread forever (ADR-0032).
+pub const DEFAULT_LOOP_ITERATION_LIMIT: u64 = 1_000_000;
+/// Default recursion depth; kept from Boa's own safe default.
+pub const DEFAULT_RECURSION_LIMIT: usize = 512;
+/// Default value-stack size; kept from Boa's own safe default.
+pub const DEFAULT_STACK_SIZE_LIMIT: usize = 1024 * 10;
+/// Default exception backtrace depth; kept from Boa's own safe default.
+pub const DEFAULT_BACKTRACE_LIMIT: usize = 50;
+
+/// Engine-neutral execution limits for one script runtime.
+///
+/// These are **cooperative VM limits**, not a preemptive watchdog: they
+/// are checked by the engine while bytecode executes and are reported as
+/// an error through [`JsError`]. No thread is spawned or terminated
+/// (ADR-0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JsLimits {
+    /// Maximum loop iterations per evaluation.
+    pub loop_iteration_limit: u64,
+    /// Maximum call depth, including nested host calls.
+    pub recursion_limit: usize,
+    /// Maximum value-stack entries.
+    pub stack_size_limit: usize,
+    /// Maximum backtrace frames recorded for an exception.
+    pub backtrace_limit: usize,
+}
+
+impl Default for JsLimits {
+    fn default() -> Self {
+        Self {
+            loop_iteration_limit: DEFAULT_LOOP_ITERATION_LIMIT,
+            recursion_limit: DEFAULT_RECURSION_LIMIT,
+            stack_size_limit: DEFAULT_STACK_SIZE_LIMIT,
+            backtrace_limit: DEFAULT_BACKTRACE_LIMIT,
+        }
+    }
+}
+
+impl JsLimits {
+    /// Builds limits with a custom iteration budget and the safe defaults
+    /// for the other fields.
+    #[must_use]
+    pub const fn with_loop_iteration_limit(loop_iteration_limit: u64) -> Self {
+        Self {
+            loop_iteration_limit,
+            recursion_limit: DEFAULT_RECURSION_LIMIT,
+            stack_size_limit: DEFAULT_STACK_SIZE_LIMIT,
+            backtrace_limit: DEFAULT_BACKTRACE_LIMIT,
+        }
+    }
+
+    /// Overrides the recursion depth limit.
+    #[must_use]
+    pub const fn with_recursion_limit(mut self, recursion_limit: usize) -> Self {
+        self.recursion_limit = recursion_limit;
+        self
+    }
+
+    fn to_boa(self) -> RuntimeLimits {
+        let mut limits = RuntimeLimits::default();
+        limits.set_loop_iteration_limit(self.loop_iteration_limit);
+        limits.set_recursion_limit(self.recursion_limit);
+        limits.set_stack_size_limit(self.stack_size_limit);
+        limits.set_backtrace_limit(self.backtrace_limit);
+        limits
+    }
+}
 
 /// An engine-neutral value at the host/script boundary.
 #[derive(Debug, Clone, PartialEq)]
@@ -436,12 +507,21 @@ impl Default for JsRuntime {
 }
 
 impl JsRuntime {
-    /// Creates a runtime with a fresh realm.
+    /// Creates a runtime with a fresh realm and the default finite
+    /// execution budget ([`JsLimits::default`]).
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            context: Context::default(),
-        }
+        Self::with_limits(JsLimits::default())
+    }
+
+    /// Creates a runtime with a fresh realm and explicit execution
+    /// limits. Library callers can lower the budget for hostile input;
+    /// no engine-specific type crosses this boundary.
+    #[must_use]
+    pub fn with_limits(limits: JsLimits) -> Self {
+        let mut context = Context::default();
+        context.set_runtime_limits(limits.to_boa());
+        Self { context }
     }
 
     /// Evaluates `source` in this runtime's realm and converts the
@@ -679,13 +759,19 @@ mod tests {
         }
     }
 
-    fn echo_runtime() -> (JsRuntime, HostHandle, Rc<RefCell<dyn HostBridge>>) {
+    fn echo_runtime_with_limits(
+        limits: JsLimits,
+    ) -> (JsRuntime, HostHandle, Rc<RefCell<dyn HostBridge>>) {
         let backend: Rc<RefCell<dyn HostBridge>> = Rc::new(RefCell::new(Echo));
         let handle = HostHandle::register(&backend);
-        let mut runtime = JsRuntime::new();
+        let mut runtime = JsRuntime::with_limits(limits);
         runtime.define_host_function("add", 2, handle, "add");
         runtime.define_host_function("greet", 1, handle, "greet");
         (runtime, handle, backend)
+    }
+
+    fn echo_runtime() -> (JsRuntime, HostHandle, Rc<RefCell<dyn HostBridge>>) {
+        echo_runtime_with_limits(JsLimits::default())
     }
 
     #[test]
@@ -784,5 +870,82 @@ mod tests {
         handle.unregister();
         drop(backend);
         assert!(runtime.eval("add(1, 2)").is_err());
+    }
+
+    #[test]
+    fn default_limits_are_finite() {
+        let limits = JsLimits::default();
+        assert!(limits.loop_iteration_limit < u64::MAX);
+        assert!(limits.recursion_limit > 0);
+        assert!(limits.stack_size_limit > 0);
+    }
+
+    #[test]
+    fn infinite_loop_is_stopped_by_the_iteration_budget() {
+        let mut runtime = JsRuntime::with_limits(JsLimits::with_loop_iteration_limit(500));
+        let error = runtime.eval("while (true) {}").unwrap_err();
+        assert!(
+            error.message.contains("iteration"),
+            "unexpected budget error: {}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn bounded_loops_still_finish_under_the_budget() {
+        let mut runtime = JsRuntime::with_limits(JsLimits::with_loop_iteration_limit(500));
+        assert_eq!(
+            runtime
+                .eval("var sum = 0; for (var i = 0; i < 50; i++) sum += i; sum")
+                .unwrap(),
+            Value::Number(1225.0)
+        );
+    }
+
+    #[test]
+    fn recursion_budget_is_enforced() {
+        let limits = JsLimits::with_loop_iteration_limit(1000).with_recursion_limit(16);
+        let mut runtime = JsRuntime::with_limits(limits);
+        let error = runtime
+            .eval("function f() { return f(); } f();")
+            .unwrap_err();
+        assert!(
+            error.message.contains("recurs") || error.message.contains("stack"),
+            "unexpected recursion error: {}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn script_cannot_swallow_the_budget_with_try_catch() {
+        let mut runtime = JsRuntime::with_limits(JsLimits::with_loop_iteration_limit(500));
+        let error = runtime
+            .eval("try { while (true) {} } catch (e) { 'swallowed'; }")
+            .unwrap_err();
+        assert_ne!(error.message, "");
+    }
+
+    #[test]
+    fn host_calls_do_not_bypass_the_budget() {
+        let (mut runtime, handle, _backend) =
+            echo_runtime_with_limits(JsLimits::with_loop_iteration_limit(500));
+        let error = runtime
+            .eval("var i = 0; while (true) { add(1, 2); i += 1; }")
+            .unwrap_err();
+        assert!(
+            error.message.contains("iteration"),
+            "unexpected budget error: {}",
+            error.message
+        );
+        handle.unregister();
+    }
+
+    #[test]
+    fn job_queue_loops_are_budgeted() {
+        let mut runtime = JsRuntime::with_limits(JsLimits::with_loop_iteration_limit(500));
+        runtime
+            .eval("Promise.resolve().then(function () { while (true) {} });")
+            .expect("promise scheduling");
+        assert!(runtime.run_jobs().is_err());
     }
 }

@@ -14,7 +14,7 @@ use std::time::SystemTime;
 
 use rustium_core::Error;
 use rustium_network::{CacheStore, CachedResponse, Response, cache_lifetime};
-use rustium_security::Origin;
+use rustium_security::{Origin, StoragePartition};
 
 /// The version of the `rustium-storage` crate (workspace lockstep).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -144,6 +144,56 @@ impl CacheStore for HttpCache {
     }
 }
 
+/// An HTTP cache scoped to one document partition (ADR-0036).
+///
+/// Keys are prefixed with the partition's origin, so a response cached
+/// while visiting one document cannot be read by a document from a
+/// different origin even when both know the same URL.
+pub struct PartitionedHttpCache {
+    inner: HttpCache,
+    partition: StoragePartition,
+}
+
+impl fmt::Debug for PartitionedHttpCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PartitionedHttpCache")
+            .field("partition", &self.partition)
+            .field("inner", &self.inner)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartitionedHttpCache {
+    /// Creates a cache for `partition` with a body-byte budget.
+    #[must_use]
+    pub fn new(partition: StoragePartition, max_bytes: usize) -> Self {
+        Self {
+            inner: HttpCache::new(max_bytes),
+            partition,
+        }
+    }
+
+    /// Returns the partition this cache belongs to.
+    #[must_use]
+    pub const fn partition(&self) -> &StoragePartition {
+        &self.partition
+    }
+
+    fn scoped_key(&self, key: &str) -> String {
+        format!("{}\0{key}", self.partition)
+    }
+}
+
+impl CacheStore for PartitionedHttpCache {
+    fn get(&self, key: &str, now: SystemTime) -> Option<CachedResponse> {
+        self.inner.get(&self.scoped_key(key), now)
+    }
+
+    fn put(&self, key: &str, response: CachedResponse, now: SystemTime) {
+        self.inner.put(&self.scoped_key(key), response, now);
+    }
+}
+
 /// One stored cookie. The model is the subset needed for Phase 7's
 /// privacy guarantees; `SameSite` is conservative (exact host only).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,6 +285,9 @@ fn parse_max_age(value: &str) -> Option<std::time::Duration> {
 pub struct CookieJar {
     cookies: Mutex<Vec<Cookie>>,
     top_level: Option<Origin>,
+    /// When true, `top_level` is a strict storage partition rather than
+    /// the looser same-site privacy anchor (ADR-0036).
+    strict_partition: bool,
 }
 
 impl fmt::Debug for CookieJar {
@@ -254,6 +307,19 @@ impl CookieJar {
         Self {
             cookies: Mutex::new(Vec::new()),
             top_level,
+            strict_partition: false,
+        }
+    }
+
+    /// Creates a jar isolated to one storage partition. Cookies are
+    /// then sent only to the partition's exact origin, including the
+    /// port, so two documents from different origins cannot share them.
+    #[must_use]
+    pub fn for_partition(partition: &StoragePartition) -> Self {
+        Self {
+            cookies: Mutex::new(Vec::new()),
+            top_level: Some(partition.origin().clone()),
+            strict_partition: true,
         }
     }
 
@@ -292,10 +358,15 @@ impl CookieJar {
         origin: &Origin,
         for_script: bool,
     ) -> Result<Vec<(String, String)>, Error> {
-        if let Some(top) = &self.top_level
-            && !top.same_site(origin)
-        {
-            return Ok(Vec::new());
+        if let Some(top) = &self.top_level {
+            let allowed = if self.strict_partition {
+                top.same_origin(origin)
+            } else {
+                top.same_site(origin)
+            };
+            if !allowed {
+                return Ok(Vec::new());
+            }
         }
         let cookies = self
             .cookies
@@ -496,5 +567,44 @@ mod tests {
     fn cross_domain_cookie_setting_is_rejected() {
         let now = SystemTime::now();
         assert!(Cookie::parse("sid=x; Domain=evil.example", "http://good.example/", now).is_none());
+    }
+
+    #[test]
+    fn partitioned_caches_do_not_share_entries() {
+        let now = SystemTime::now();
+        let first =
+            PartitionedHttpCache::new(StoragePartition::new(origin("http", "a.example")), 1024);
+        let second =
+            PartitionedHttpCache::new(StoragePartition::new(origin("http", "b.example")), 1024);
+        let cached = CachedResponse {
+            status: 200,
+            headers: vec![("cache-control".to_owned(), "max-age=60".to_owned())],
+            body: b"secret".to_vec(),
+            stored_at: now,
+        };
+        first.put("http://shared.example/resource", cached, now);
+        assert!(first.get("http://shared.example/resource", now).is_some());
+        assert!(second.get("http://shared.example/resource", now).is_none());
+    }
+
+    #[test]
+    fn partitioned_cookie_jars_are_origin_scoped() {
+        let partition = StoragePartition::new(origin("http", "a.example"));
+        let jar = CookieJar::for_partition(&partition);
+        jar.store_response(
+            &response("http://a.example/", &[("Set-Cookie", "sid=secret")]),
+            SystemTime::now(),
+        )
+        .unwrap();
+        assert_eq!(
+            jar.cookies_for(&origin("http", "a.example"), false)
+                .unwrap()
+                .len(),
+            1
+        );
+        // Same host, different port: a different origin and a different
+        // document partition, so no cookie is sent.
+        let other_port = Origin::new("http", "a.example", 8080).expect("origin");
+        assert_eq!(jar.cookies_for(&other_port, false).unwrap().len(), 0);
     }
 }

@@ -29,7 +29,9 @@ or is absent; nothing below is presented as working.
 ## JavaScript and Web APIs
 
 - Boa 0.22 interpreter, no JIT, no full test262 claim.
-- No script execution budget: an infinite loop hangs the page.
+- Script execution has a finite cooperative budget (1,000,000 loop
+  iterations by default, ADR-0032). It is not a wall-clock watchdog and
+  not a process sandbox: a budget error is reported as `Error::Js`.
 - Web APIs are a small documented subset (see
   `docs/audit/V0.1.0_JS_API_AUDIT.md`); no timers, fetch from scripts,
   CSSOM, NodeList, classList, mouse/keyboard event objects,
@@ -39,15 +41,21 @@ or is absent; nothing below is presented as working.
 
 ## Security / platform
 
-- No process sandbox or isolated worlds; CSP is meta-only (no response
-  headers); redirects are not implemented; no public cancel handle for
-  fetch.
+- No process sandbox or isolated worlds. CSP reads both `<meta>` and
+  `Content-Security-Policy` response headers with a small fail-closed
+  directive subset (ADR-0033); redirects can be followed through an
+  explicit bounded API (ADR-0034) while plain `fetch` remains single-hop;
+  an engine-neutral `CancelToken` stops fetches cooperatively (ADR-0035),
+  but there is still no preemption of blocking host callbacks.
+  Documents can carry distinct origins with partitioned cache/cookies
+  (ADR-0036), but process isolation and isolated worlds still do not exist.
 - Extensions are research-only (ADR-0025 proposed).
-- Verified locally on Windows. Linux/macOS CI jobs are defined but no
-  remote green result is recorded; Android is not supported (no
-  windowing/surface/storage backend).
-- cargo-deny is not wired into CI; license/source policy is documented
-  but not automatically enforced in this release.
+- Desktop CI is green on Windows, Linux and macOS (run `48621911266`);
+  GPU parity stays opt-in and was verified locally with a wgpu adapter.
+  Android is not supported (no windowing/surface/storage backend).
+- Supply-chain policy is enforced in CI with `cargo-deny` (licenses,
+  sources, bans); Android dependencies and platform backends remain
+  unverified.
 
 ## Performance
 

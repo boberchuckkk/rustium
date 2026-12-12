@@ -1,6 +1,7 @@
 # CSS properties: cascade and value resolution in Rustium
 
-Status: Phase 4. This document is the per-property record of how
+Status: v0.1.0 subset (Phase 1–4 baseline, extended through Phase 9 and
+ADR-0031). This document is the per-property record of how
 Rustium resolves values — what is inherited, what the initial value is,
 and how computed and used values relate. It corresponds to the
 implemented property set (Phase 1 subset, extended in Phases 3–4); every

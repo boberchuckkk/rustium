@@ -96,11 +96,14 @@ Report handling goals (to be finalized as the project grows):
   `Secure` requires TLS and `HttpOnly` hides values from scripts.
 - TLS uses `rustls` with the OS trust store; HTTP/2 is negotiated by
   the stack but CI exercises HTTP/1.1 only.
-- Sandbox/process isolation still does not exist; this is the gate for
-  Phase 8, not an implemented guarantee. No execution budget exists
-  for scripts; an infinite loop hangs a page.
-- CI security tooling (`cargo-deny`) is currently advisory
-  (`continue-on-error`) and becomes blocking as the policy stabilizes.
+- Sandbox/process isolation still does not exist; Phase 8 and v0.1.0
+  were completed without it and it is deferred to the next milestone.
+  Scripts now have a finite cooperative execution budget (ADR-0032), but
+  it is neither a wall-clock watchdog nor process isolation.
+- `cargo-deny` is now a blocking CI job: `cargo deny check licenses
+  sources bans` runs on every push/PR to `main` with no
+  `continue-on-error`. Earlier releases recorded it as advisory or
+  absent; those records are historical.
 
 ## 6. Security checklist (per phase gate)
 

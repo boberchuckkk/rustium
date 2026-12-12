@@ -1,27 +1,43 @@
 # Next milestone (after v0.1.0)
 
-Tasks are listed by risk and dependency order; nothing here is claimed
-as implemented.
+The authoritative assessment, risk register and acceptance criteria are in
+`docs/audit/NEXT_MILESTONE_AUDIT.md`. Nothing below is claimed as
+implemented unless explicitly marked as already verified.
 
-1. **Verify CI on all desktop platforms** (Windows/Linux/macOS) and
-   record green runs; wire `cargo-deny` into CI after fixing any
-   allow-list gaps (notably `wasmi` license expression).
-2. **CSS box model completion**: per-side borders, `border` shorthand,
-   percentages/relative units, min/max size, overflow clipping and
-   positioning. Each needs tests and WPT evidence where applicable.
-3. **HTML/CSS conformance**: reduce the 117 known html5lib-tree
-   failures where they are upstream-fixable, and rerun the corpus with
-   raised baselines; never copy results without running them.
-4. **JavaScript/Web APIs**: timers, `classList`, `style` bridge,
-   NodeList/children, event objects with
-   `preventDefault`/`stopPropagation`, script execution budget.
-5. **Security**: response-header CSP, origin model for multiple
-   documents, redirect policy, explicit cancellation for fetch,
-   extension security ADR acceptance before implementation.
-6. **Performance**: profile before optimizing; current baselines are
-   references only. Add profiling evidence for DOM/style/layout hot
-   paths if a target is set.
-7. **Android backend**: windowing/surface/storage paths and a real
-   device or emulator test before claiming support.
-8. **Extensions / JS WebAssembly API**: implement only after ADR-0025
-   acceptance and a measured wasmtime-vs-wasmi spike for a JIT path.
+Already verified:
+
+- desktop CI green on Windows/Linux/macOS (run `48621911266`);
+- GPU parity 6/6 locally with a wgpu adapter, opt-in in CI;
+- `cargo test --workspace -j 1`, clippy `-D warnings` and fmt gates green
+  at v0.1.0.
+
+Planned priority order:
+
+1. **P0 — documentation reconciliation and trust boundaries.** Correct the
+   inconsistencies listed in the audit; JavaScript execution budget is
+   done (ADR-0032, finite Boa `RuntimeLimits`, no thread termination);
+   CSP response headers are wired into the PEPs (ADR-0033); bounded
+   redirect following with per-hop PEP checks is done (ADR-0034);
+   explicit fetch cancellation is done (ADR-0035); origin-scoped
+   documents and partitioned storage are done (ADR-0036); `cargo-deny`
+   is a blocking CI job.
+2. **P1 — DOM/Web APIs.** Timers, `classList`, `children`, `NodeList`,
+   `insertBefore`, `remove`, script-visible `Event` with
+   `preventDefault`/`stopPropagation`, and an inline `style` bridge.
+   Breaking changes need compatibility notes.
+3. **P2 — CSS/layout.** Percentages and relative units, min/max sizes,
+   overflow/clipping/scrolling, flex grow/shrink/basis/wrap, grid named
+   lines/areas/dense packing, positioning. Every item needs tests, WPT
+   evidence where applicable and updated golden baselines.
+4. **P3 — Conformance evidence.** Rerun the 117 known html5lib-tree
+   failures, reduce only what is upstream-fixable, raise the regression
+   baseline after a real run, and never copy results without running them.
+5. **P4 — Platform, performance, extensions.** Android backend with a
+   real device/emulator test; profiling before any optimization; ADR-0025
+   acceptance before extension work, wasmi per ADR-0029 without a new JIT
+   decision.
+
+Explicit non-goals for this milestone: no new release/version tag, no
+engine rewrite, no placeholder APIs, no unjustified dependencies, no
+`unsafe` carve-out, no compatibility claims without executed tests, and no
+Android or JIT support claims before evidence exists.

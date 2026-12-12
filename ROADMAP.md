@@ -24,8 +24,10 @@ Established:
 - Unit tests in `rustium-core`/`rustium-shell`; workspace integration
   tests (`tests/integration`); baseline benchmark suite
   (`benches/rustium-bench`).
-- Cross-platform CI: formatting, clippy, tests on Windows/Linux/macOS,
-  Android target check, cargo-deny (licenses/sources).
+- Cross-platform CI: formatting, clippy, tests on Windows/Linux/macOS.
+  The Android target check and cargo-deny step mentioned in the original
+  Phase 0 plan were not part of v0.1.0 CI; `cargo-deny` was added in the
+  following milestone, Android remains unsupported.
 - Documentation: ARCHITECTURE.md, ROADMAP.md, SECURITY.md, MEMORY.md,
   CODE_STYLE.md, docs/dependencies.md, docs/benchmarks.md,
   docs/js-integration.md, docs/pipeline.md, ADR directory.

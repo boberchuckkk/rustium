@@ -1,6 +1,7 @@
 # HTML tree-construction conformance: the html5lib-tree corpus
 
-Status: Phase 2 exit criterion, recorded 2026-11-15, Rustium 0.2.0.
+Status: Phase 2 exit criterion, recorded 2026-11-15 (historical baseline
+from before the v0.1.0 tag, when the workspace version was 0.2.0).
 
 ## Summary
 
@@ -48,9 +49,10 @@ failures are fixed is expected; dropping below it fails CI.
 ## Harness semantics
 
 - Tests without `#script-on`/`#script-off` run once with the scripting
-  flag disabled (equivalent to `#script-off`); Rustium has no script
-  engine, so `scripting_enabled = false` is passed to the tree builder
-  everywhere.
+  flag disabled (equivalent to `#script-off`); the harness passes
+  `scripting_enabled = false` to the tree builder everywhere. Rustium
+  v0.1.0 does have a JS engine, but scripted corpus cases remain outside
+  this harness (8 skipped).
 - `#script-on` tests are **skipped** (counted, not failed).
 - The gate compares the produced DOM dump against the expected dump;
   expected/actual parse-error counts are recorded in the `TestCase`

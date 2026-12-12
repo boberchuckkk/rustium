@@ -30,7 +30,14 @@ A dependency may be added only when all of the following hold:
 - Versions are declared once in `[workspace.dependencies]` in the root
   `Cargo.toml`; crates reference them with `{ workspace = true }`.
 - `Cargo.lock` is committed; version bumps are deliberate.
-- `cargo-deny` enforces license and source policy in CI.
+- `cargo-deny` enforces the license/source/ban policy from `deny.toml`
+  as a blocking CI job; the historical v0.1.0 absence is recorded in
+  `docs/baselines/v0.1.0-ci.md`. `multiple-versions` is set to `allow`
+  because reviewed transitive duplicates from the `winit`/`objc*` and
+  `wgpu`/`naga` stacks cannot be removed without replacing those
+  dependencies. Wildcards remain denied: internal path dependencies now
+  declare an explicit `0.1.0` version in `[workspace.dependencies]`, and
+  unknown registries/git sources stay denied.
 
 ## 3. Current decisions
 
@@ -50,9 +57,9 @@ A dependency may be added only when all of the following hold:
 | `hyper`     | `rustium-network`  | **Adopted 2026-11-18 (ADR-0013)**: the HTTP/1.1 + HTTP/2 implementation (1.12.0, MIT, MSRV 1.63), actively maintained, no network activity on its own beyond sockets given to it by the caller. Owns wire protocol correctness only; Rustium owns the fetch policy. |
 | `hyper-util`| `rustium-network`  | **Adopted 2026-11-18 (ADR-0013)**: Tokio client utilities for hyper (0.1.21, MIT, MSRV 1.85); legacy client + executor only. No telemetry. |
 | `hyper-rustls` + `rustls` | `rustium-network` | **Adopted 2026-11-18 (ADR-0013)**: TLS integration (hyper-rustls 0.27.10, rustls 0.23.37; Apache-2.0 OR ISC OR MIT). Default `aws-lc-rs` provider disabled in favour of `ring`; certificate verification uses the OS trust store (`rustls-native-certs`) — no bundled root list, no root download, no telemetry. |
-| `tokio`     | `rustium-network`  | **Adopted 2026-11-18 (ADR-0013)**: async runtime (1.54.1, MIT, MSRV 1.85) used only behind the synchronous `Fetcher` facade; one worker thread, created explicitly, no background tasks. |
+| `tokio`     | `rustium-network`  | **Adopted 2026-11-18 (ADR-0013)**: async runtime (1.54.1, MIT, MSRV 1.85) used only behind the synchronous `Fetcher` facade; one worker thread, created explicitly, no background tasks. ADR-0035 adds the `macros` feature (existing crate, `tokio-macros`, MIT) for `select!`-based cancellation. |
 | `http-body-util` | `rustium-network` | **Adopted 2026-11-18 (ADR-0013)**: body collection helpers (0.1.5, MIT); no I/O of its own. |
-| `url`       | `rustium-security`, `rustium-storage` | **Adopted 2026-11-18 (ADR-0013)**: WHATWG URL parser (2.5.8, MIT OR Apache-2.0); used for scheme/host/port validation before any network, cookie or CSP decision. Phase 8 made `rustium_security::Origin::parse` the single conversion point (ADR-0014). |
+| `url`       | `rustium-security`, `rustium-storage`, `rustium-network` | **Adopted 2026-11-18 (ADR-0013)**: WHATWG URL parser (2.5.8, MIT OR Apache-2.0); used for scheme/host/port validation before any network, cookie or CSP decision. Phase 8 made `rustium_security::Origin::parse` the single conversion point (ADR-0014); ADR-0034 adds relative `Location` resolution in the network crate. |
 
 ## 3a-1. Vendored font assets
 
