@@ -21,6 +21,10 @@ Keep a Changelog; versions follow Semantic Versioning.
   `CookieJar::for_partition` for origin-scoped document storage
   (ADR-0036).
 - Blocking `cargo-deny` CI job for licenses, sources and bans.
+- Deterministic `setTimeout`/`setInterval` with a virtual clock, plus
+  `classList`, static `children`/`NodeList`, `insertBefore`, `remove`,
+  a script-visible `Event` object and an inline `style` bridge
+  (ADRs 0037–0040).
 - No version tag is associated with these changes.
 
 ### Changed
@@ -32,6 +36,10 @@ Keep a Changelog; versions follow Semantic Versioning.
 - **Compatibility note:** `Fetcher::fetch` still returns 3xx responses
   unchanged. Redirect following is opt-in through `fetch_with_redirects`;
   callers that need it must migrate explicitly.
+- **Compatibility note:** script event listeners now receive an `Event`
+  object instead of the event type string. Use `event.type` in existing
+  handlers; `preventDefault()` and `stopPropagation()` now affect
+  dispatch. Queries using `querySelectorAll` still return arrays.
 
 ### Documentation
 

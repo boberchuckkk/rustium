@@ -60,12 +60,14 @@ stack exists yet), and out-of-process isolation.
   arrive, a separate runtime per document is the isolation boundary
   and a more complete origin policy must be written before sharing
   any object graph.
-- **Bubble-only script listeners.** Capture-phase registration from
-  scripts is not supported; DOM Rust listeners can still use it.
-- **Event object is a string.** Script listeners receive the event
-  type name as their first argument, not an `Event` object with
-  `preventDefault()`; the DOM's `EventRegistry` still processes Rust
-  listeners with full propagation semantics.
+- **Bubble-only script registration.** Scripts can register bubble-phase
+  listeners; capture-phase registration from scripts is still not
+  supported, while Rust listeners can use it (ADR-0039).
+- **Script `Event` subset.** Listeners receive a small `Event` object
+  with read-only metadata plus `preventDefault`, `stopPropagation` and
+  `stopImmediatePropagation` (ADR-0039). There are no mouse/keyboard
+  objects or trusted flags; propagation flags are applied back to the
+  DOM event before the next listener runs.
 - **All DOM state is single-threaded.** Script callbacks and DOM
   mutation happen on one thread; the runtime's thread-local bridge
   registry relies on this (documented in `rustium-js`).

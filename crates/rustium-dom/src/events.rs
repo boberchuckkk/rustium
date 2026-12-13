@@ -33,15 +33,21 @@ pub struct Event {
     /// The dispatch phase (capture or bubble).
     phase: Option<Phase>,
     /// Propagation and cancellation state flags.
-    state: EventState,
+    flags: EventFlags,
 }
 
 /// Propagation and default-action state of an in-flight event.
-#[derive(Debug, Clone, Copy, Default)]
-struct EventState {
-    propagation_stopped: bool,
-    immediate_propagation_stopped: bool,
-    default_prevented: bool,
+///
+/// Public so the script bridge can snapshot it, let a JS listener mutate
+/// it, and apply the result back before the next listener runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EventFlags {
+    /// Whether propagation to the next node is stopped.
+    pub propagation_stopped: bool,
+    /// Whether remaining listeners on the current node are skipped.
+    pub immediate_propagation_stopped: bool,
+    /// Whether the default action was prevented.
+    pub default_prevented: bool,
 }
 
 /// The phase of an in-flight event.
@@ -64,7 +70,7 @@ impl Event {
             target: None,
             current_target: None,
             phase: None,
-            state: EventState::default(),
+            flags: EventFlags::default(),
         }
     }
 
@@ -88,12 +94,12 @@ impl Event {
 
     /// Stops the event from moving to the next node in the path.
     pub fn stop_propagation(&mut self) {
-        self.state.propagation_stopped = true;
+        self.flags.propagation_stopped = true;
     }
 
     /// Stops even the remaining listeners on the current node.
     pub fn stop_immediate_propagation(&mut self) {
-        self.state.immediate_propagation_stopped = true;
+        self.flags.immediate_propagation_stopped = true;
         self.stop_propagation();
     }
 
@@ -101,14 +107,25 @@ impl Event {
     /// events only).
     pub fn prevent_default(&mut self) {
         if self.cancelable {
-            self.state.default_prevented = true;
+            self.flags.default_prevented = true;
         }
     }
 
     /// Whether the default action was prevented.
     #[must_use]
     pub const fn default_prevented(&self) -> bool {
-        self.state.default_prevented
+        self.flags.default_prevented
+    }
+
+    /// Snapshots the propagation/cancellation flags for the script bridge.
+    #[must_use]
+    pub const fn flags(&self) -> EventFlags {
+        self.flags
+    }
+
+    /// Applies flags mutated by a script listener.
+    pub fn set_flags(&mut self, flags: EventFlags) {
+        self.flags = flags;
     }
 }
 
@@ -121,6 +138,17 @@ pub struct ListenerId(u64);
 /// `stop_propagation`/`prevent_default` (the DOM's `Event` is the same
 /// object listeners see).
 pub type Listener = Box<dyn FnMut(&mut Event)>;
+
+/// Distinguishes Rust listeners from script listeners. Script listeners
+/// are invoked synchronously by `dispatch_with_scripts` so their
+/// `stopPropagation`/`preventDefault` calls affect later listeners.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ListenerKind {
+    /// An in-process Rust closure.
+    Rust,
+    /// A script callback stored under this key by the Web API bridge.
+    Script(String),
+}
 
 /// Listener registration keyed by node.
 #[derive(Default)]
@@ -140,6 +168,7 @@ struct RegisteredListener {
     id: ListenerId,
     type_name: String,
     capture: bool,
+    kind: ListenerKind,
 }
 
 impl EventRegistry {
@@ -160,8 +189,33 @@ impl EventRegistry {
                 id,
                 type_name: type_name.to_string(),
                 capture,
+                kind: ListenerKind::Rust,
             });
         self.callbacks.insert((target, id), listener);
+        id
+    }
+
+    /// Registers a script listener. The callback itself is stored by the
+    /// Web API bridge; `dispatch_with_scripts` invokes it by `key`.
+    #[must_use]
+    pub fn add_script_listener(
+        &mut self,
+        target: NodeId,
+        type_name: &str,
+        capture: bool,
+        key: impl Into<String>,
+    ) -> ListenerId {
+        let id = ListenerId(self.next_id);
+        self.next_id += 1;
+        self.listeners
+            .entry(target)
+            .or_default()
+            .push(RegisteredListener {
+                id,
+                type_name: type_name.to_owned(),
+                capture,
+                kind: ListenerKind::Script(key.into()),
+            });
         id
     }
 
@@ -202,10 +256,33 @@ impl EventRegistry {
     /// Nodes on the path that are no longer attached to the tree are
     /// skipped (they cannot be reached by propagation).
     pub fn dispatch(&mut self, tree: &Tree, target: NodeId, event: &mut Event) -> bool {
+        self.dispatch_impl(tree, target, event, &mut |_, _| {})
+    }
+
+    /// Like [`Self::dispatch`], but invokes script listeners through
+    /// `hook` at their exact place in the propagation path. The hook can
+    /// mutate `event` flags, so `stopPropagation` and `preventDefault`
+    /// affect later listeners and the returned value.
+    pub fn dispatch_with_scripts(
+        &mut self,
+        tree: &Tree,
+        target: NodeId,
+        event: &mut Event,
+        hook: &mut impl FnMut(&mut Event, &str),
+    ) -> bool {
+        self.dispatch_impl(tree, target, event, hook)
+    }
+
+    fn dispatch_impl(
+        &mut self,
+        tree: &Tree,
+        target: NodeId,
+        event: &mut Event,
+        hook: &mut impl FnMut(&mut Event, &str),
+    ) -> bool {
         event.target = Some(target);
         let path = Self::propagation_path(tree, target);
 
-        // Capture phase: root-first, target's capture listeners last.
         event.phase = Some(Phase::Capturing);
         let mut order: Vec<(NodeId, Phase)> = path
             .iter()
@@ -215,18 +292,16 @@ impl EventRegistry {
         if event.bubbles {
             order.extend(path.iter().map(|&node| (node, Phase::Bubbling)));
         } else {
-            // Non-bubbling events still invoke target listeners (bubble
-            // phase on the target only).
             order.push((target, Phase::Bubbling));
         }
 
         for (node, phase) in order {
-            if event.state.propagation_stopped {
+            if event.flags.propagation_stopped {
                 break;
             }
             event.phase = Some(phase);
             event.current_target = Some(node);
-            let matching: Vec<ListenerId> = self
+            let matching: Vec<(ListenerId, ListenerKind)> = self
                 .listeners
                 .get(&node)
                 .map(|entries| {
@@ -236,23 +311,28 @@ impl EventRegistry {
                             entry.type_name == event.type_name
                                 && entry.capture == (phase == Phase::Capturing)
                         })
-                        .map(|entry| entry.id)
+                        .map(|entry| (entry.id, entry.kind.clone()))
                         .collect()
                 })
                 .unwrap_or_default();
-            for id in matching {
-                if event.state.immediate_propagation_stopped {
+            for (id, kind) in matching {
+                if event.flags.immediate_propagation_stopped {
                     break;
                 }
-                let Some(listener) = self.callbacks.get_mut(&(node, id)) else {
-                    continue;
-                };
-                listener(event);
+                match kind {
+                    ListenerKind::Script(key) => hook(event, &key),
+                    ListenerKind::Rust => {
+                        let Some(listener) = self.callbacks.get_mut(&(node, id)) else {
+                            continue;
+                        };
+                        listener(event);
+                    }
+                }
             }
         }
 
         event.current_target = None;
-        !event.state.default_prevented
+        !event.flags.default_prevented
     }
 }
 

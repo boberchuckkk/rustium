@@ -32,10 +32,13 @@ or is absent; nothing below is presented as working.
 - Script execution has a finite cooperative budget (1,000,000 loop
   iterations by default, ADR-0032). It is not a wall-clock watchdog and
   not a process sandbox: a budget error is reported as `Error::Js`.
-- Web APIs are a small documented subset (see
-  `docs/audit/V0.1.0_JS_API_AUDIT.md`); no timers, fetch from scripts,
-  CSSOM, NodeList, classList, mouse/keyboard event objects,
-  `preventDefault`/`stopPropagation` exposure.
+- Web APIs are a documented subset (ADRs 0037–0040): deterministic
+  timers, `classList`, a static `children` `NodeList`, `insertBefore`,
+  `remove`, a small `Event` object with `preventDefault`/
+  `stopPropagation`, and a reviewed inline `style` property set.
+  Still absent: `fetch` from scripts, full CSSOM, live collections,
+  mouse/keyboard event objects, `location`, history and storage APIs.
+  The v0.1.0 audit is a historical baseline.
 - WASM: wasmi interpreter with fuel; no WASI, no JS `WebAssembly`
   global, no host imports.
 

@@ -23,6 +23,12 @@ For each element, `rustium-style::recalc` runs:
    equals the computed value (documented per property below; they
    diverge first when lengths gain relative units such as `em`/`%`).
 
+Inline declarations from a `style` attribute are parsed by
+`rustium_css::parse_declarations` with the same fail-soft subset and are
+applied after the stylesheet cascade (ADR-0040). `element.style` in
+scripts writes that attribute; unsupported properties are ignored and
+read back as an empty string.
+
 The root element inherits from the initial style, not from nothing:
 `ComputedStyle::initial()` is the "no parent" state.
 

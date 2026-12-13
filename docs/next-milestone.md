@@ -21,10 +21,12 @@ Planned priority order:
    explicit fetch cancellation is done (ADR-0035); origin-scoped
    documents and partitioned storage are done (ADR-0036); `cargo-deny`
    is a blocking CI job.
-2. **P1 — DOM/Web APIs.** Timers, `classList`, `children`, `NodeList`,
-   `insertBefore`, `remove`, script-visible `Event` with
-   `preventDefault`/`stopPropagation`, and an inline `style` bridge.
-   Breaking changes need compatibility notes.
+2. **P1 — DOM/Web APIs.** Done: deterministic timers (ADR-0037),
+   `classList`/`children`/`NodeList`/`insertBefore`/`remove` (ADR-0038),
+   script-visible `Event` with working `preventDefault`/
+   `stopPropagation` (ADR-0039), and the inline `style` bridge
+   (ADR-0040). The listener argument change is recorded as a
+   compatibility note in ADR-0039 and the CHANGELOG.
 3. **P2 — CSS/layout.** Percentages and relative units, min/max sizes,
    overflow/clipping/scrolling, flex grow/shrink/basis/wrap, grid named
    lines/areas/dense packing, positioning. Every item needs tests, WPT

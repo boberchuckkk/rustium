@@ -493,6 +493,31 @@ mod tests {
     }
 
     #[test]
+    fn inline_style_from_script_reaches_the_display_list() {
+        let page = render_page_with_scripts(
+            "<!DOCTYPE html><html><body><div id=\"box\">x</div>\
+             <script>document.getElementById('box').style.backgroundColor = 'red';</script>\
+             </body></html>",
+            Size {
+                width: 200.0,
+                height: 100.0,
+            },
+        )
+        .expect("scripted render");
+        assert!(page.script_errors.is_empty(), "{:?}", page.script_errors);
+        assert!(
+            page.display_list.items.iter().any(|item| {
+                matches!(
+                    item,
+                    rustium_layout::DisplayItem::Rect { color, .. }
+                        if *color == rustium_css::Color { r: 255, g: 0, b: 0, a: 255 }
+                )
+            }),
+            "inline style must affect painted geometry"
+        );
+    }
+
+    #[test]
     fn inline_script_can_create_and_append_elements() {
         let page = render_page_with_scripts(
             "<!DOCTYPE html><html><body><div id=\"host\"></div>\

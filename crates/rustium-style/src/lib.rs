@@ -389,6 +389,14 @@ pub fn recalc(tree: &Tree, stylesheets: &[Stylesheet]) -> StyleTree {
                 apply_declaration(&mut declared, entry.declaration);
             }
         }
+        // Inline declarations are applied last: they win over normal
+        // author rules and are parsed with the same fail-soft value
+        // subset as stylesheets.
+        if let Some(inline) = tree.attribute(node, "style") {
+            for declaration in rustium_css::parse_declarations(inline) {
+                apply_declaration(&mut declared, &declaration);
+            }
+        }
         style_tree.insert(node, resolve(declared, &parent_style));
     }
     style_tree

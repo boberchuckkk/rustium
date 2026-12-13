@@ -807,6 +807,38 @@ fn split_selector_list(text: &str) -> Vec<&str> {
     parts
 }
 
+/// Parses the declaration list of an inline `style` attribute.
+///
+/// Unsupported properties/values are skipped, matching the fail-soft
+/// policy of [`parse`]. The style stage applies the result after the
+/// stylesheet cascade.
+#[must_use]
+pub fn parse_declarations(text: &str) -> Vec<Declaration> {
+    let clean = strip_comments(text);
+    let mut declarations = Vec::new();
+    for declaration in clean.split(';') {
+        let Some((property, value)) = declaration.split_once(':') else {
+            continue;
+        };
+        let property = property.trim().to_ascii_lowercase();
+        if property.is_empty() {
+            continue;
+        }
+        let (important, value_text) = split_important(value);
+        if value_text.is_empty() {
+            continue;
+        }
+        if let Some(value) = parse_value(&property, value_text) {
+            declarations.push(Declaration {
+                property,
+                value,
+                important,
+            });
+        }
+    }
+    declarations
+}
+
 /// Parses a stylesheet from CSS text.
 ///
 /// Parsing is permissive by design: rules and declarations that cannot be

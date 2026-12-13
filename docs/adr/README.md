@@ -57,3 +57,7 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0034| Bounded redirect following with per-hop PEP checks         | Accepted |
 | ADR-0035| Explicit fetch cancellation (engine-neutral CancelToken)   | Accepted |
 | ADR-0036| Origin model and storage partitioning for documents        | Accepted |
+| ADR-0037| Deterministic script timers                                | Accepted |
+| ADR-0038| DOM collections and mutation APIs                          | Accepted |
+| ADR-0039| Script-visible Event object                                | Accepted |
+| ADR-0040| Inline style bridge                                        | Accepted |

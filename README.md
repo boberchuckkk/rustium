@@ -77,11 +77,13 @@ submission/overflow/scrolling, no extensions, no Android backend. CI is
 green on Windows, Linux and macOS (run `48621911266`); GPU parity is
 opt-in on a machine with a wgpu adapter.
 
-**Unreleased:** the P0 hardening work adds a finite JS execution budget,
-CSP response headers, bounded redirects, fetch cancellation, origin-scoped
-storage partitions and a blocking `cargo-deny` CI job. It is not a new
-release or tag; see [docs/baselines/p0.md](docs/baselines/p0.md) and
-ADRs 0032–0036.
+**Unreleased:** P0 hardening adds a finite JS execution budget, CSP
+response headers, bounded redirects, fetch cancellation, origin-scoped
+storage partitions and a blocking `cargo-deny` CI job. P1 adds
+deterministic timers, DOM collections/mutation APIs, a script-visible
+`Event` object and an inline `style` bridge. This is not a new release or
+tag; see [docs/baselines/p0.md](docs/baselines/p0.md),
+[docs/baselines/p1.md](docs/baselines/p1.md) and ADRs 0032–0040.
 
 **Engine pipeline:** HTML → DOM → CSS subset → style → layout → display
 list → software raster or GPU compositor, with inline scripts before

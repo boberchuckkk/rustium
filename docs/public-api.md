@@ -18,8 +18,8 @@ verifies they stay in lockstep.
 | `rustium-network` | `Fetcher`, `Request`, `Response`, `FetchError`, `FetchPolicy`, `RedirectPolicy`, `CancelToken`, `fetch_with_redirects`, `fetch_with_cancel` |
 | `rustium-storage` | `HttpCache`, `PartitionedHttpCache`, `CookieJar`, `Cookie` |
 | `rustium-security` | `Origin`, `StoragePartition`, `FetchPolicy`, `CspPolicy`, `CspDirective`, `PolicyError` |
-| `rustium-js` | `JsRuntime`, `JsLimits`, `Value`, `JsError`, `HostBridge`, `HostHandle` |
-| `rustium-webapi` | `ScriptRuntime`, `DomState`, `DomPolicy`, `LocalImageResolver` |
+| `rustium-js` | `JsRuntime`, `JsLimits`, `Value` (incl. `NodeList`), `JsError`, `HostBridge`, `HostHandle`, `define_timer_functions`, `define_host_shape` |
+| `rustium-webapi` | `ScriptRuntime` (incl. `advance_time`), `DomState`, `DomPolicy`, `LocalImageResolver` |
 | `rustium-wasm` | `WasmModule`, `WasmValue` |
 | `rustium-shell` | `render_page`, `render_page_with_images`, `render_page_with_scripts_and_security`, `render_page_with_images_and_security`, `DocumentSecurity`, `PageSession`, `ScriptedPage`, `ImagePage` |
 
@@ -33,5 +33,8 @@ are `Raster::try_paint`, `Tree::can_append`, `document.title`, the
 box-model fields of `ComputedStyle`, and — in the next milestone —
 `JsLimits`/`JsRuntime::with_limits`, `DocumentSecurity` with the
 `*_with_security` rendering entry points, and `RedirectPolicy` with
-`Fetcher::fetch_with_redirects`. `JsRuntime::new()` now applies a finite
-default loop budget; see the CHANGELOG compatibility notes.
+`Fetcher::fetch_with_redirects`, `CancelToken`, `StoragePartition`, and
+the P1 Web APIs. `JsRuntime::new()` now applies a finite default loop
+budget. The first argument of script event listeners changed from a
+string to an `Event` object (ADR-0039); `event.type` is the migration
+path. See the CHANGELOG compatibility notes.

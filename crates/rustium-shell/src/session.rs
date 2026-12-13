@@ -23,6 +23,7 @@ pub struct PageSession {
     script_errors: Vec<String>,
     parse_errors: Vec<String>,
     page: ScriptedPage,
+    viewport: Size,
 }
 
 impl std::fmt::Debug for PageSession {
@@ -75,6 +76,7 @@ impl PageSession {
             script_errors,
             parse_errors: parsed.parse_errors,
             page,
+            viewport,
         })
     }
 
@@ -94,6 +96,19 @@ impl PageSession {
     #[must_use]
     pub fn parse_errors(&self) -> &[String] {
         &self.parse_errors
+    }
+
+    /// Advances the page's virtual clock and repaints if a timer fired.
+    ///
+    /// # Errors
+    /// Returns [`rustium_core::Error`] if a timer callback throws or the
+    /// repaint fails.
+    pub fn advance_time(&mut self, delta_ms: u64) -> Result<usize> {
+        let fired = self.runtime.advance_time(delta_ms)?;
+        if fired > 0 {
+            self.page = Self::repaint_page(&self.runtime, &self.template_contents, self.viewport)?;
+        }
+        Ok(fired)
     }
 
     /// Returns the current painted snapshot.

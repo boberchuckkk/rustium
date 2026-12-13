@@ -21,7 +21,7 @@
 
 pub mod events;
 
-pub use events::{Event, EventRegistry, Listener, ListenerId, Phase};
+pub use events::{Event, EventFlags, EventRegistry, Listener, ListenerId, Phase};
 
 /// Version of the `rustium-dom` crate (equal to the workspace version).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

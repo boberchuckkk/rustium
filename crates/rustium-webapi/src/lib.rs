@@ -20,25 +20,25 @@ use std::fmt;
 use std::rc::Rc;
 
 use rustium_core::{Error, Result};
-use rustium_dom::{Event, EventRegistry, NodeId, NodeKind, Tree};
+use rustium_dom::{Event, EventFlags, EventRegistry, NodeId, NodeKind, Tree};
 use rustium_js::{HostBridge, HostHandle, JsError, JsRuntime, Value};
 use rustium_security::{CspDirective, CspPolicy, FetchDecision, FetchPolicy, Origin};
 
 /// Version of the `rustium-webapi` crate (equal to the workspace version).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// A queued JS callback from a DOM event dispatch. Rust listeners push
-/// these during `EventRegistry::dispatch`; the runtime drains them after
-/// dispatch returns, avoiding re-entrant borrows of the registry.
-#[derive(Debug, Clone)]
-struct PendingCall {
-    key: String,
-    type_name: String,
-}
-
 struct PendingClick {
     target: NodeId,
     type_name: String,
+}
+
+/// One timer on the deterministic virtual clock. No OS timer is used.
+#[derive(Debug, Clone)]
+struct Timer {
+    id: u64,
+    due: u64,
+    interval: Option<u64>,
+    key: String,
 }
 
 /// Script-visible DOM state: the tree, its event registry and the
@@ -46,10 +46,16 @@ struct PendingClick {
 pub struct DomState {
     /// The document tree scripts manipulate.
     pub tree: Tree,
-    /// DOM event listeners (Rust closures queuing JS callbacks).
-    pub events: EventRegistry,
+    /// DOM event listeners in their own cell so dispatch can release the
+    /// DOM borrow before invoking a script listener that mutates the DOM.
+    pub events: Rc<RefCell<EventRegistry>>,
     handles: Vec<NodeId>,
     by_node: HashMap<NodeId, u64>,
+    /// Virtual clock in milliseconds; only `ScriptRuntime::advance_time`
+    /// moves it, so tests are deterministic.
+    now_ms: u64,
+    timers: Vec<Timer>,
+    next_timer_id: u64,
 }
 
 impl fmt::Debug for DomState {
@@ -71,9 +77,12 @@ impl DomState {
         let document = tree.document();
         Self {
             tree,
-            events: EventRegistry::default(),
+            events: Rc::new(RefCell::new(EventRegistry::default())),
             handles: vec![document],
             by_node: HashMap::from([(document, 0)]),
+            now_ms: 0,
+            timers: Vec::new(),
+            next_timer_id: 1,
         }
     }
 
@@ -96,6 +105,50 @@ impl DomState {
             .and_then(|index| self.handles.get(index).copied())
     }
 
+    fn schedule_timer(&mut self, delay: u64, interval: bool) -> u64 {
+        let id = self.next_timer_id;
+        self.next_timer_id += 1;
+        self.timers.push(Timer {
+            id,
+            due: self.now_ms.saturating_add(delay),
+            interval: interval.then_some(delay),
+            key: format!("timer:{id}"),
+        });
+        id
+    }
+
+    fn clear_timer(&mut self, id: u64) -> bool {
+        let before = self.timers.len();
+        self.timers.retain(|timer| timer.id != id);
+        before != self.timers.len()
+    }
+
+    fn reschedule_timer(&mut self, id: u64, delay: u64) {
+        self.timers.push(Timer {
+            id,
+            due: self.now_ms.saturating_add(delay),
+            interval: Some(delay),
+            key: format!("timer:{id}"),
+        });
+    }
+
+    /// Advances the virtual clock and returns due timer keys with their
+    /// ids. Rescheduling of intervals happens after the callback ran.
+    fn take_due_timers(&mut self, delta_ms: u64) -> Vec<Timer> {
+        self.now_ms = self.now_ms.saturating_add(delta_ms);
+        let mut due = Vec::new();
+        self.timers.retain(|timer| {
+            if timer.due <= self.now_ms {
+                due.push(timer.clone());
+                false
+            } else {
+                true
+            }
+        });
+        due.sort_by_key(|timer| (timer.due, timer.id));
+        due
+    }
+
     /// Finds the first element with the given `id` attribute.
     #[must_use]
     pub fn element_by_id(&self, wanted: &str) -> Option<NodeId> {
@@ -108,12 +161,349 @@ impl DomState {
 /// The bridge implementing script-visible DOM methods.
 struct DomBridge {
     state: Rc<RefCell<DomState>>,
-    pending: Rc<RefCell<Vec<PendingCall>>>,
     /// Clicks queued by host objects during script execution.
     clicks: Rc<RefCell<Vec<PendingClick>>>,
     next_key: Cell<u64>,
     handle: HostHandle,
+    class_list_handle: HostHandle,
+    node_list_handle: HostHandle,
+    style_handle: HostHandle,
+    node_lists: Rc<RefCell<HashMap<u64, Vec<NodeId>>>>,
     policy: DomPolicy,
+}
+
+/// `classList` bridge. The target id is the element's opaque node handle.
+struct ClassListBridge {
+    state: Rc<RefCell<DomState>>,
+}
+
+impl ClassListBridge {
+    fn call_impl(&self, target: u64, method: &str, args: &[Value]) -> Result<Value> {
+        let node = self
+            .state
+            .borrow()
+            .node_of(target)
+            .ok_or_else(|| Error::Js("stale classList target".to_owned()))?;
+        let mut classes: Vec<String> = self
+            .state
+            .borrow()
+            .tree
+            .attribute(node, "class")
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        let wanted = arg_str(args, 0, method)?;
+        let found = classes.iter().position(|class| class == &wanted);
+        match method {
+            "contains" => Ok(Value::Bool(found.is_some())),
+            "add" => {
+                if found.is_none() {
+                    classes.push(wanted);
+                    set_attribute(&self.state, node, "class", &classes.join(" "));
+                }
+                Ok(Value::Undefined)
+            }
+            "remove" => {
+                if let Some(index) = found {
+                    classes.remove(index);
+                    set_attribute(&self.state, node, "class", &classes.join(" "));
+                }
+                Ok(Value::Undefined)
+            }
+            "toggle" => {
+                if let Some(index) = found {
+                    classes.remove(index);
+                    set_attribute(&self.state, node, "class", &classes.join(" "));
+                    Ok(Value::Bool(false))
+                } else {
+                    classes.push(wanted);
+                    set_attribute(&self.state, node, "class", &classes.join(" "));
+                    Ok(Value::Bool(true))
+                }
+            }
+            _ => Err(Error::Js(format!("classList.{method} is not implemented"))),
+        }
+    }
+}
+
+impl HostBridge for ClassListBridge {
+    fn call(
+        &self,
+        target: u64,
+        method: &str,
+        args: &[Value],
+    ) -> std::result::Result<Value, JsError> {
+        self.call_impl(target, method, args).map_err(host_error)
+    }
+}
+
+/// Static node collection bridge (`children`). Collections are snapshots:
+/// later DOM mutations do not change an already returned `NodeList`.
+struct NodeListBridge {
+    state: Rc<RefCell<DomState>>,
+    dom_handle: HostHandle,
+    lists: Rc<RefCell<HashMap<u64, Vec<NodeId>>>>,
+}
+
+impl NodeListBridge {
+    fn call_impl(&self, target: u64, method: &str, args: &[Value]) -> Result<Value> {
+        let items = self
+            .lists
+            .borrow()
+            .get(&target)
+            .cloned()
+            .unwrap_or_default();
+        match method {
+            "length" => Ok(Value::Number(count_to_number(items.len()))),
+            "item" => {
+                let index = number_to_id(args.first().and_then(Value::as_number).unwrap_or(0.0));
+                let index = usize::try_from(index).unwrap_or(usize::MAX);
+                let Some(node) = items.get(index).copied() else {
+                    return Ok(Value::Null);
+                };
+                let id = self.state.borrow_mut().handle_of(node);
+                Ok(Value::HostObject {
+                    handle: self.dom_handle,
+                    id,
+                })
+            }
+            _ => Err(Error::Js(format!("NodeList.{method} is not implemented"))),
+        }
+    }
+}
+
+fn css_property(js_name: &str) -> Option<&'static str> {
+    match js_name {
+        "color" => Some("color"),
+        "backgroundColor" => Some("background-color"),
+        "fontSize" => Some("font-size"),
+        "width" => Some("width"),
+        "height" => Some("height"),
+        "margin" => Some("margin"),
+        "padding" => Some("padding"),
+        "borderWidth" => Some("border-width"),
+        "borderColor" => Some("border-color"),
+        "boxSizing" => Some("box-sizing"),
+        "display" => Some("display"),
+        "gap" => Some("gap"),
+        _ => None,
+    }
+}
+
+fn css_property_setter(method: &str) -> Option<&'static str> {
+    match method {
+        "setStyleColor" => Some("color"),
+        "setStyleBackgroundColor" => Some("background-color"),
+        "setStyleFontSize" => Some("font-size"),
+        "setStyleWidth" => Some("width"),
+        "setStyleHeight" => Some("height"),
+        "setStyleMargin" => Some("margin"),
+        "setStylePadding" => Some("padding"),
+        "setStyleBorderWidth" => Some("border-width"),
+        "setStyleBorderColor" => Some("border-color"),
+        "setStyleBoxSizing" => Some("box-sizing"),
+        "setStyleDisplay" => Some("display"),
+        "setStyleGap" => Some("gap"),
+        _ => None,
+    }
+}
+
+fn style_pairs(style: &str) -> Vec<(String, String)> {
+    style
+        .split(';')
+        .filter_map(|part| {
+            let (name, value) = part.split_once(':')?;
+            Some((name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        })
+        .collect()
+}
+
+fn style_value(state: &Rc<RefCell<DomState>>, node: NodeId, name: &str) -> Option<String> {
+    let state = state.borrow();
+    let style = state.tree.attribute(node, "style")?;
+    style_pairs(style)
+        .into_iter()
+        .rev()
+        .find(|(property, _)| property == name)
+        .map(|(_, value)| value)
+}
+
+fn set_style_value(state: &Rc<RefCell<DomState>>, node: NodeId, name: &str, value: Option<&str>) {
+    let mut pairs = state
+        .borrow()
+        .tree
+        .attribute(node, "style")
+        .map(style_pairs)
+        .unwrap_or_default();
+    pairs.retain(|(property, _)| property != name);
+    if let Some(value) = value {
+        pairs.push((name.to_owned(), value.to_owned()));
+    }
+    let style = pairs
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    set_attribute(state, node, "style", &style);
+}
+
+/// Inline `style` bridge. Values are stored in the element's `style`
+/// attribute; `rustium-style` parses that attribute during recalc.
+struct StyleBridge {
+    state: Rc<RefCell<DomState>>,
+}
+
+impl HostBridge for StyleBridge {
+    fn call(
+        &self,
+        target: u64,
+        method: &str,
+        args: &[Value],
+    ) -> std::result::Result<Value, JsError> {
+        let node = self
+            .state
+            .borrow()
+            .node_of(target)
+            .ok_or_else(|| JsError::new("stale style target"))?;
+        let value = match method {
+            "getPropertyValue" => {
+                let name = args
+                    .first()
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| JsError::new("getPropertyValue needs a name"))?;
+                Value::String(
+                    style_value(&self.state, node, &name.to_ascii_lowercase()).unwrap_or_default(),
+                )
+            }
+            "setProperty" => {
+                let name = arg_str(args, 0, "setProperty").map_err(host_error)?;
+                let value = arg_str(args, 1, "setProperty").map_err(host_error)?;
+                set_style_value(&self.state, node, &name.to_ascii_lowercase(), Some(&value));
+                Value::Undefined
+            }
+            "removeProperty" => {
+                let name = arg_str(args, 0, "removeProperty").map_err(host_error)?;
+                set_style_value(&self.state, node, &name.to_ascii_lowercase(), None);
+                Value::Undefined
+            }
+            _ => {
+                let name = css_property_setter(method).or_else(|| css_property(method));
+                let Some(name) = name else {
+                    return Err(JsError::new(format!("style.{method} is not implemented")));
+                };
+                if method.starts_with("setStyle") {
+                    let value = arg_str(args, 0, method).map_err(host_error)?;
+                    set_style_value(&self.state, node, name, Some(&value));
+                    Value::Undefined
+                } else {
+                    Value::String(style_value(&self.state, node, name).unwrap_or_default())
+                }
+            }
+        };
+        Ok(value)
+    }
+}
+
+impl HostBridge for NodeListBridge {
+    fn call(
+        &self,
+        target: u64,
+        method: &str,
+        args: &[Value],
+    ) -> std::result::Result<Value, JsError> {
+        self.call_impl(target, method, args).map_err(host_error)
+    }
+}
+
+/// One in-flight `Event` exposed to a script listener.
+#[derive(Debug, Clone)]
+struct EventInstance {
+    type_name: String,
+    target: NodeId,
+    current_target: Option<NodeId>,
+    bubbles: bool,
+    cancelable: bool,
+    flags: EventFlags,
+}
+
+const EVENT_METHODS: &[&str] = &[
+    "preventDefault",
+    "stopPropagation",
+    "stopImmediatePropagation",
+];
+const EVENT_PROPERTIES: &[&str] = &[
+    "type",
+    "target",
+    "currentTarget",
+    "bubbles",
+    "cancelable",
+    "defaultPrevented",
+];
+
+/// Bridge for script-visible `Event` objects. Flags changed by a listener
+/// are read back into the DOM event before the next listener runs.
+struct EventBridge {
+    state: Rc<RefCell<DomState>>,
+    dom_handle: HostHandle,
+    instances: Rc<RefCell<HashMap<u64, EventInstance>>>,
+}
+
+impl HostBridge for EventBridge {
+    fn call(
+        &self,
+        target: u64,
+        method: &str,
+        _args: &[Value],
+    ) -> std::result::Result<Value, JsError> {
+        let mut instances = self.instances.borrow_mut();
+        let Some(instance) = instances.get_mut(&target) else {
+            return Err(JsError::new("stale Event object"));
+        };
+        let value = match method {
+            "preventDefault" => {
+                if instance.cancelable {
+                    instance.flags.default_prevented = true;
+                }
+                Value::Undefined
+            }
+            "stopPropagation" => {
+                instance.flags.propagation_stopped = true;
+                Value::Undefined
+            }
+            "stopImmediatePropagation" => {
+                instance.flags.immediate_propagation_stopped = true;
+                instance.flags.propagation_stopped = true;
+                Value::Undefined
+            }
+            "setReadOnlyEventProperty" => {
+                return Err(JsError::new("Event properties are read-only"));
+            }
+            "type" => Value::String(instance.type_name.clone()),
+            "bubbles" => Value::Bool(instance.bubbles),
+            "cancelable" => Value::Bool(instance.cancelable),
+            "defaultPrevented" => Value::Bool(instance.flags.default_prevented),
+            "target" => {
+                let id = self.state.borrow_mut().handle_of(instance.target);
+                Value::HostObject {
+                    handle: self.dom_handle,
+                    id,
+                }
+            }
+            "currentTarget" => {
+                let Some(node) = instance.current_target else {
+                    return Ok(Value::Null);
+                };
+                let id = self.state.borrow_mut().handle_of(node);
+                Value::HostObject {
+                    handle: self.dom_handle,
+                    id,
+                }
+            }
+            _ => return Err(JsError::new(format!("Event.{method} is not implemented"))),
+        };
+        Ok(value)
+    }
 }
 
 fn set_attribute(state: &Rc<RefCell<DomState>>, node: NodeId, name: &str, value: &str) {
@@ -157,20 +547,11 @@ impl DomBridge {
             self.next_key.get()
         );
         self.next_key.set(self.next_key.get() + 1);
-        let pending = Rc::clone(&self.pending);
-        let queued_key = key.clone();
-        let queued_type = type_name.to_owned();
-        self.state.borrow_mut().events.add_listener(
+        let _ = self.state.borrow().events.borrow_mut().add_script_listener(
             target,
             type_name,
             false,
-            Box::new(move |event: &mut Event| {
-                let _ = event;
-                pending.borrow_mut().push(PendingCall {
-                    key: queued_key.clone(),
-                    type_name: queued_type.clone(),
-                });
-            }),
+            key.clone(),
         );
         Value::String(key)
     }
@@ -182,6 +563,18 @@ impl DomBridge {
         // Document (global object, target 0).
         if target == 0 {
             match method {
+                "scheduleTimer" => {
+                    let delay = args.first().and_then(Value::as_number).unwrap_or(0.0);
+                    let delay = number_to_id(delay);
+                    let interval = args.get(1).and_then(Value::as_bool).unwrap_or(false);
+                    let id = self.state.borrow_mut().schedule_timer(delay, interval);
+                    return Ok(Value::Number(id_to_number(id)));
+                }
+                "clearTimer" => {
+                    let id = number_to_id(args.first().and_then(Value::as_number).unwrap_or(0.0));
+                    let removed = self.state.borrow_mut().clear_timer(id);
+                    return Ok(Value::Bool(removed));
+                }
                 "getElementById" => {
                     let id = arg_str(args, 0, "getElementById")?;
                     let node = self.state.borrow().element_by_id(&id);
@@ -408,6 +801,43 @@ impl DomBridge {
                 self.state.borrow_mut().tree.append(node, child);
                 Ok(args.first().cloned().unwrap_or(Value::Undefined))
             }
+            "insertBefore" => {
+                let child = args
+                    .first()
+                    .and_then(Value::as_host_id)
+                    .ok_or_else(|| Error::Js("insertBefore needs a DOM node".to_owned()))?;
+                let sibling = args
+                    .get(1)
+                    .and_then(Value::as_host_id)
+                    .ok_or_else(|| Error::Js("insertBefore needs a sibling node".to_owned()))?;
+                let (child, sibling) = {
+                    let state = self.state.borrow();
+                    let child = state
+                        .node_of(child)
+                        .ok_or_else(|| Error::Js("stale child node handle".to_owned()))?;
+                    let sibling = state
+                        .node_of(sibling)
+                        .ok_or_else(|| Error::Js("stale sibling node handle".to_owned()))?;
+                    if !state.tree.can_append(node, child) {
+                        return Err(Error::Js(
+                            "insertBefore would create a DOM cycle".to_owned(),
+                        ));
+                    }
+                    if state.tree.parent(sibling) != Some(node) {
+                        return Err(Error::Js("insertBefore sibling is not a child".to_owned()));
+                    }
+                    (child, sibling)
+                };
+                self.state
+                    .borrow_mut()
+                    .tree
+                    .append_before_sibling(sibling, child);
+                Ok(args.first().cloned().unwrap_or(Value::Undefined))
+            }
+            "remove" => {
+                self.state.borrow_mut().tree.detach(node);
+                Ok(Value::Undefined)
+            }
             "addEventListener" => {
                 let type_name = arg_str(args, 1, "addEventListener")?;
                 Ok(self.register_listener(node, &type_name))
@@ -550,6 +980,42 @@ impl DomBridge {
                 .tree
                 .attribute(node, "class")
                 .map_or(Value::Null, |value| Value::String(value.to_owned()))),
+            "classList" => Ok(Value::HostObject {
+                handle: self.class_list_handle,
+                id: target,
+            }),
+            "style" => Ok(Value::HostObject {
+                handle: self.style_handle,
+                id: target,
+            }),
+            "children" => {
+                let children: Vec<NodeId> = {
+                    let state = self.state.borrow();
+                    state
+                        .tree
+                        .children(node)
+                        .iter()
+                        .copied()
+                        .filter(|&child| state.tree.is_element(child))
+                        .collect()
+                };
+                let ids: Vec<u64> = {
+                    let mut state = self.state.borrow_mut();
+                    children
+                        .iter()
+                        .map(|&child| state.handle_of(child))
+                        .collect()
+                };
+                let list_id = self.next_key.get();
+                self.next_key.set(list_id + 1);
+                self.node_lists.borrow_mut().insert(list_id, children);
+                Ok(Value::NodeList {
+                    handle: self.node_list_handle,
+                    id: list_id,
+                    item_handle: self.handle,
+                    ids,
+                })
+            }
             "setClassName" => {
                 let class = arg_str(args, 0, "className")?;
                 let mut state = self.state.borrow_mut();
@@ -644,8 +1110,21 @@ pub struct ScriptRuntime {
     /// `Weak`, so this field is what keeps the bridge alive.
     #[allow(dead_code)]
     bridge: Rc<RefCell<DomBridge>>,
+    #[allow(dead_code)]
+    class_list_bridge: Rc<RefCell<ClassListBridge>>,
+    #[allow(dead_code)]
+    node_list_bridge: Rc<RefCell<NodeListBridge>>,
+    #[allow(dead_code)]
+    event_bridge: Rc<RefCell<EventBridge>>,
+    #[allow(dead_code)]
+    style_bridge: Rc<RefCell<StyleBridge>>,
     handle: HostHandle,
-    pending: Rc<RefCell<Vec<PendingCall>>>,
+    class_list_handle: HostHandle,
+    node_list_handle: HostHandle,
+    style_handle: HostHandle,
+    event_handle: HostHandle,
+    event_instances: Rc<RefCell<HashMap<u64, EventInstance>>>,
+    next_event_id: Cell<u64>,
     clicks: Rc<RefCell<Vec<PendingClick>>>,
 }
 
@@ -669,6 +1148,8 @@ const ELEMENT_METHODS: &[&str] = &[
     "getAttribute",
     "setAttribute",
     "appendChild",
+    "insertBefore",
+    "remove",
     "addEventListener",
     "click",
     "setValue",
@@ -678,9 +1159,31 @@ const ELEMENT_PROPERTIES: &[&str] = &[
     "id",
     "tagName",
     "className",
+    "classList",
+    "children",
+    "style",
     "value",
     "checked",
 ];
+
+const CLASS_LIST_METHODS: &[&str] = &["add", "remove", "toggle", "contains"];
+const STYLE_METHODS: &[&str] = &["getPropertyValue", "setProperty", "removeProperty"];
+const STYLE_PROPERTY_NAMES: &[&str] = &[
+    "color",
+    "backgroundColor",
+    "fontSize",
+    "width",
+    "height",
+    "margin",
+    "padding",
+    "borderWidth",
+    "borderColor",
+    "boxSizing",
+    "display",
+    "gap",
+];
+const NODE_LIST_METHODS: &[&str] = &["item"];
+const NODE_LIST_PROPERTIES: &[&str] = &["length"];
 
 impl ScriptRuntime {
     /// Creates a runtime with `document`, `window.document` and the
@@ -716,19 +1219,53 @@ impl ScriptRuntime {
     /// # Errors
     /// Returns [`Error::Js`] if the host bridge cannot be registered.
     pub fn with_policy(state: Rc<RefCell<DomState>>, policy: DomPolicy) -> Result<Self> {
-        let pending = Rc::new(RefCell::new(Vec::new()));
         let clicks = Rc::new(RefCell::new(Vec::new()));
+        let node_lists = Rc::new(RefCell::new(HashMap::new()));
+        let event_instances = Rc::new(RefCell::new(HashMap::new()));
         let handle = HostHandle::reserve();
+        let class_list_handle = HostHandle::reserve();
+        let node_list_handle = HostHandle::reserve();
+        let style_handle = HostHandle::reserve();
+        let event_handle = HostHandle::reserve();
         let bridge = Rc::new(RefCell::new(DomBridge {
             state: Rc::clone(&state),
-            pending: Rc::clone(&pending),
             clicks: Rc::clone(&clicks),
             next_key: Cell::new(0),
             handle,
+            class_list_handle,
+            node_list_handle,
+            style_handle,
+            node_lists: Rc::clone(&node_lists),
             policy,
         }));
         let bridge_dyn: Rc<RefCell<dyn HostBridge>> = bridge.clone();
         handle.register_at(&bridge_dyn);
+
+        let class_list_bridge = Rc::new(RefCell::new(ClassListBridge {
+            state: Rc::clone(&state),
+        }));
+        let class_list_dyn: Rc<RefCell<dyn HostBridge>> = class_list_bridge.clone();
+        class_list_handle.register_at(&class_list_dyn);
+        let node_list_bridge = Rc::new(RefCell::new(NodeListBridge {
+            state: Rc::clone(&state),
+            dom_handle: handle,
+            lists: Rc::clone(&node_lists),
+        }));
+        let node_list_dyn: Rc<RefCell<dyn HostBridge>> = node_list_bridge.clone();
+        node_list_handle.register_at(&node_list_dyn);
+        let style_bridge = Rc::new(RefCell::new(StyleBridge {
+            state: Rc::clone(&state),
+        }));
+        let style_dyn: Rc<RefCell<dyn HostBridge>> = style_bridge.clone();
+        style_handle.register_at(&style_dyn);
+        let event_bridge = Rc::new(RefCell::new(EventBridge {
+            state: Rc::clone(&state),
+            dom_handle: handle,
+            instances: Rc::clone(&event_instances),
+        }));
+        let event_dyn: Rc<RefCell<dyn HostBridge>> = event_bridge.clone();
+        event_handle.register_at(&event_dyn);
+
         let mut runtime = JsRuntime::new();
         runtime.define_host_object("document", handle, DOCUMENT_METHODS, DOCUMENT_PROPERTIES);
         runtime.define_host_object(
@@ -737,14 +1274,28 @@ impl ScriptRuntime {
             ELEMENT_METHODS,
             ELEMENT_PROPERTIES,
         );
+        runtime.define_host_shape(class_list_handle, CLASS_LIST_METHODS, &[]);
+        runtime.define_host_shape(node_list_handle, NODE_LIST_METHODS, NODE_LIST_PROPERTIES);
+        runtime.define_host_shape(style_handle, STYLE_METHODS, STYLE_PROPERTY_NAMES);
+        runtime.define_host_shape(event_handle, EVENT_METHODS, EVENT_PROPERTIES);
         runtime.define_event_registrar(handle);
+        runtime.define_timer_functions(handle);
         runtime.define_window("window");
         Ok(Self {
             runtime,
             state,
             bridge,
+            class_list_bridge,
+            node_list_bridge,
+            event_bridge,
+            style_bridge,
             handle,
-            pending,
+            class_list_handle,
+            node_list_handle,
+            style_handle,
+            event_handle,
+            event_instances,
+            next_event_id: Cell::new(1),
             clicks,
         })
     }
@@ -753,6 +1304,31 @@ impl ScriptRuntime {
     #[must_use]
     pub const fn state(&self) -> &Rc<RefCell<DomState>> {
         &self.state
+    }
+
+    /// Advances the virtual clock by `delta_ms` and fires due timers.
+    ///
+    /// Timers use a deterministic in-memory clock: no OS timer or thread
+    /// is involved. Returns the number of fired callbacks.
+    ///
+    /// # Errors
+    /// Returns [`Error::Js`] if a timer callback throws.
+    pub fn advance_time(&mut self, delta_ms: u64) -> Result<usize> {
+        let due = self.state.borrow_mut().take_due_timers(delta_ms);
+        let mut fired = 0;
+        for timer in due {
+            self.runtime
+                .call_stored_callback(&timer.key, &[])
+                .map_err(js_to_error)?;
+            if let Some(interval) = timer.interval {
+                self.state.borrow_mut().reschedule_timer(timer.id, interval);
+            } else {
+                self.runtime.remove_stored_callback(&timer.key);
+            }
+            fired += 1;
+        }
+        self.runtime.run_jobs().map_err(js_to_error)?;
+        Ok(fired)
     }
 
     /// Executes a script, pumping queued microtasks afterwards.
@@ -792,31 +1368,79 @@ impl ScriptRuntime {
     /// # Errors
     /// Returns [`Error::Js`] if a JS listener throws.
     pub fn dispatch_event(&mut self, target: NodeId, type_name: &str) -> Result<bool> {
-        let this_value = {
-            let id = self.state.borrow_mut().handle_of(target);
-            Value::HostObject {
-                handle: self.handle,
-                id,
-            }
+        let Self {
+            state,
+            runtime,
+            handle,
+            event_handle,
+            event_instances,
+            next_event_id,
+            ..
+        } = self;
+        let target_id = state.borrow_mut().handle_of(target);
+        let this_value = Value::HostObject {
+            handle: *handle,
+            id: target_id,
         };
+        let event_id = next_event_id.get();
+        next_event_id.set(event_id + 1);
+        event_instances.borrow_mut().insert(
+            event_id,
+            EventInstance {
+                type_name: type_name.to_owned(),
+                target,
+                current_target: None,
+                bubbles: true,
+                cancelable: true,
+                flags: EventFlags::default(),
+            },
+        );
+
         let mut event = Event::new(type_name);
-        let allowed = {
-            let mut state = self.state.borrow_mut();
-            let tree = state.tree.clone();
-            state.events.dispatch(&tree, target, &mut event)
+        let mut hook_error: Option<Error> = None;
+        let mut hook = |event: &mut Event, key: &str| {
+            if hook_error.is_some() {
+                return;
+            }
+            {
+                let mut instances = event_instances.borrow_mut();
+                if let Some(instance) = instances.get_mut(&event_id) {
+                    instance.flags = event.flags();
+                    instance.current_target = event.current_target();
+                }
+            }
+            let event_value = Value::HostObject {
+                handle: *event_handle,
+                id: event_id,
+            };
+            if let Err(error) = runtime.call_object_method_with_this(
+                "__rustiumEvents",
+                key,
+                &this_value,
+                &[event_value],
+            ) {
+                hook_error = Some(js_to_error(error));
+                event.stop_immediate_propagation();
+                return;
+            }
+            let flags = event_instances
+                .borrow()
+                .get(&event_id)
+                .map_or_else(EventFlags::default, |instance| instance.flags);
+            event.set_flags(flags);
         };
-        let calls = std::mem::take(&mut *self.pending.borrow_mut());
-        for call in calls {
-            self.runtime
-                .call_object_method_with_this(
-                    "__rustiumEvents",
-                    &call.key,
-                    &this_value,
-                    &[Value::String(call.type_name)],
-                )
-                .map_err(js_to_error)?;
+        let (tree, events) = {
+            let state = state.borrow();
+            (state.tree.clone(), Rc::clone(&state.events))
+        };
+        let allowed = events
+            .borrow_mut()
+            .dispatch_with_scripts(&tree, target, &mut event, &mut hook);
+        event_instances.borrow_mut().remove(&event_id);
+        if let Some(error) = hook_error {
+            return Err(error);
         }
-        self.runtime.run_jobs().map_err(js_to_error)?;
+        runtime.run_jobs().map_err(js_to_error)?;
         Ok(allowed)
     }
 
@@ -827,13 +1451,41 @@ impl ScriptRuntime {
     }
 }
 
+// DOM counts and opaque ids are small sequence numbers far inside f64's
+// exact-integer range; the casts are exact in practice.
+#[allow(clippy::cast_precision_loss)]
+fn count_to_number(value: usize) -> f64 {
+    value as f64
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn id_to_number(value: u64) -> f64 {
+    value as f64
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn number_to_id(value: f64) -> u64 {
+    value.max(0.0) as u64
+}
+
 fn js_to_error(error: JsError) -> Error {
     Error::Js(error.message)
+}
+
+fn host_error(error: Error) -> JsError {
+    match error {
+        Error::Js(message) => JsError::new(message),
+        other => JsError::new(other.to_string()),
+    }
 }
 
 impl Drop for ScriptRuntime {
     fn drop(&mut self) {
         self.handle.unregister();
+        self.class_list_handle.unregister();
+        self.node_list_handle.unregister();
+        self.style_handle.unregister();
+        self.event_handle.unregister();
     }
 }
 
@@ -1160,11 +1812,214 @@ mod tests {
     }
 
     #[test]
+    fn class_list_add_remove_toggle_and_contains() {
+        let mut runtime = runtime();
+        runtime
+            .execute(
+                "var el = document.getElementById('target'); \
+                 el.classList.add('alpha'); \
+                 if (!el.classList.contains('alpha')) { throw new Error('add failed'); } \
+                 if (el.classList.toggle('beta') !== true) { throw new Error('toggle on'); } \
+                 if (el.classList.toggle('beta') !== false) { throw new Error('toggle off'); } \
+                 el.classList.remove('alpha'); \
+                 if (el.className !== '') { throw new Error('remove failed: ' + el.className); }",
+            )
+            .expect("classList script");
+    }
+
+    #[test]
+    fn children_is_a_static_node_list_with_index_access() {
+        let mut runtime = runtime();
+        runtime
+            .execute(
+                "var p = document.getElementById('target'); \
+                 p.appendChild(document.createElement('a')); \
+                 p.appendChild(document.createElement('b')); \
+                 var list = p.children; \
+                 if (list.length !== 2) { throw new Error('length'); } \
+                 if (list.item(0).tagName !== 'A') { throw new Error('item'); } \
+                 if (list[1].tagName !== 'B') { throw new Error('index'); } \
+                 p.appendChild(document.createElement('i')); \
+                 if (list.length !== 2) { throw new Error('NodeList must be static'); }",
+            )
+            .expect("children script");
+    }
+
+    #[test]
+    fn insert_before_and_remove_mutate_the_dom() {
+        let mut runtime = runtime();
+        runtime
+            .execute(
+                "var p = document.getElementById('target'); \
+                 var a = document.createElement('a'); var b = document.createElement('b'); \
+                 p.appendChild(b); p.insertBefore(a, b); \
+                 if (p.children.item(0).tagName !== 'A') { throw new Error('order'); } \
+                 a.remove(); \
+                 if (p.children.length !== 1) { throw new Error('remove'); }",
+            )
+            .expect("mutation script");
+    }
+
+    #[test]
+    fn insert_before_rejects_cycles() {
+        let mut runtime = runtime();
+        let error = runtime
+            .execute(
+                "var p = document.getElementById('target'); \
+                 p.insertBefore(p, document.createElement('a'));",
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("cycle"), "{error}");
+    }
+
+    #[test]
+    fn script_listener_receives_an_event_object() {
+        let mut runtime = runtime();
+        runtime
+            .execute(
+                "var p = document.getElementById('target'); \
+                 p.addEventListener('click', function (e) { \
+                   if (e.type !== 'click') { throw new Error('type'); } \
+                   if (e.target.tagName !== 'P') { throw new Error('target'); } \
+                   if (e.currentTarget.tagName !== 'P') { throw new Error('currentTarget'); } \
+                   if (e.bubbles !== true || e.cancelable !== true) { throw new Error('flags'); } \
+                   window.__seen = e; \
+                 }); \
+                 p.click();",
+            )
+            .expect("listener script");
+    }
+
+    #[test]
+    fn prevent_default_from_script_is_reported() {
+        let mut runtime = runtime();
+        runtime
+            .execute(
+                "document.getElementById('target').addEventListener('click', \
+                 function (e) { e.preventDefault(); \
+                   if (e.defaultPrevented !== true) { throw new Error('flag'); } \
+                 });",
+            )
+            .expect("registration");
+        let target = find_target(&runtime.tree());
+        assert!(!runtime.dispatch_event(target, "click").expect("dispatch"));
+    }
+
+    #[test]
+    fn stop_propagation_from_script_halts_the_path() {
+        let mut runtime = runtime();
+        runtime
+            .execute(
+                "var order = []; \
+                 var body = document.querySelector('body'); \
+                 var p = document.getElementById('target'); \
+                 body.addEventListener('click', function () { order.push('body'); }); \
+                 p.addEventListener('click', function (e) { order.push('target'); \
+                   e.stopPropagation(); }); \
+                 p.click();",
+            )
+            .expect("propagation script");
+        runtime
+            .execute(
+                "if (order.join(',') !== 'target') { \
+                       throw new Error('propagated: ' + order.join(',')); }",
+            )
+            .expect("propagation assertion");
+    }
+
+    #[test]
+    fn stop_immediate_propagation_skips_later_listeners() {
+        let mut runtime = runtime();
+        runtime
+            .execute(
+                "var hits = 0; var p = document.getElementById('target'); \
+                 p.addEventListener('click', function (e) { hits++; \
+                   e.stopImmediatePropagation(); }); \
+                 p.addEventListener('click', function () { hits += 10; }); \
+                 p.click();",
+            )
+            .expect("immediate propagation script");
+        runtime
+            .execute("if (hits !== 1) { throw new Error('hits=' + hits); }")
+            .expect("immediate propagation assertion");
+    }
+
+    #[test]
+    fn style_bridge_reads_and_writes_inline_declarations() {
+        let mut runtime = runtime();
+        runtime
+            .execute(
+                "var el = document.getElementById('target'); \
+                 el.style.color = 'red'; \
+                 if (el.style.color !== 'red') { throw new Error('getter'); } \
+                 if (el.style.getPropertyValue('color') !== 'red') { throw new Error('getPropertyValue'); } \
+                 el.style.setProperty('width', '12px'); \
+                 if (el.style.width !== '12px') { throw new Error('setProperty'); } \
+                 el.style.removeProperty('color'); \
+                 if (el.style.color !== '') { throw new Error('removeProperty'); }",
+            )
+            .expect("style script");
+        let tree = runtime.tree();
+        let style = tree
+            .attribute(find_target(&tree), "style")
+            .expect("inline style attribute");
+        assert!(style.contains("width: 12px"), "{style}");
+        assert!(!style.contains("color"), "{style}");
+    }
+
+    #[test]
     fn unknown_method_fails_loudly() {
         let mut runtime = runtime();
         let error = runtime
             .execute("document.getElementsByName('x')")
             .unwrap_err();
         assert_ne!(error.to_string(), "");
+    }
+
+    #[test]
+    fn set_timeout_fires_on_the_virtual_clock() {
+        let mut runtime = runtime();
+        runtime
+            .execute("var hits = 0; setTimeout(function () { hits++; }, 10);")
+            .expect("schedule");
+        assert_eq!(runtime.advance_time(9).expect("advance"), 0);
+        assert_eq!(runtime.advance_time(1).expect("advance"), 1);
+        runtime
+            .execute("if (hits !== 1) { throw new Error('timeout did not fire'); }")
+            .expect("timer ran");
+        assert_eq!(runtime.advance_time(100).expect("advance"), 0);
+    }
+
+    #[test]
+    fn interval_fires_repeatedly_and_can_be_cleared() {
+        let mut runtime = runtime();
+        runtime
+            .execute(
+                "var ticks = 0; var id = setInterval(function () { ticks++; }, 5); \
+                 if (typeof id !== 'number') { throw new Error('missing id'); }",
+            )
+            .expect("schedule");
+        assert_eq!(runtime.advance_time(5).expect("advance"), 1);
+        assert_eq!(runtime.advance_time(5).expect("advance"), 1);
+        runtime.execute("clearInterval(id);").expect("cancel");
+        assert_eq!(runtime.advance_time(50).expect("advance"), 0);
+        runtime
+            .execute("if (ticks !== 2) { throw new Error('unexpected ticks'); }")
+            .expect("two ticks");
+    }
+
+    #[test]
+    fn clear_timeout_cancels_before_firing() {
+        let mut runtime = runtime();
+        runtime
+            .execute(
+                "var hits = 0; var id = setTimeout(function () { hits++; }, 20); \
+                 clearTimeout(id);",
+            )
+            .expect("schedule and cancel");
+        assert_eq!(runtime.advance_time(100).expect("advance"), 0);
+        runtime
+            .execute("if (hits !== 0) { throw new Error('cancelled timer fired'); }")
+            .expect("cancelled");
     }
 }

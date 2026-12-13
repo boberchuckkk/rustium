@@ -154,6 +154,18 @@ pub enum Value {
     },
     /// An array value at the boundary (e.g. `querySelectorAll`).
     Array(Vec<Value>),
+    /// A static DOM collection exposed as a host object with `length`,
+    /// `item(i)` and numeric index properties (e.g. `children`).
+    NodeList {
+        /// The bridge that implements `length`/`item`.
+        handle: HostHandle,
+        /// Opaque id under which the bridge stored this collection.
+        id: u64,
+        /// The bridge whose shape items use (the DOM bridge).
+        item_handle: HostHandle,
+        /// Opaque element ids in document order.
+        ids: Vec<u64>,
+    },
 }
 
 impl Value {
@@ -162,6 +174,15 @@ impl Value {
     pub fn as_number(&self) -> Option<f64> {
         match self {
             Self::Number(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// Returns the boolean value when this value is a boolean.
+    #[must_use]
+    pub const fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(value) => Some(*value),
             _ => None,
         }
     }
@@ -251,6 +272,21 @@ fn to_boa(value: &Value, context: &mut Context) -> BoaValue {
         Value::Number(value) => BoaValue::from(*value),
         Value::String(value) => BoaValue::from(JsString::from(value.as_str())),
         Value::HostObject { handle, id } => create_host_object(*handle, *id, context),
+        Value::NodeList {
+            handle,
+            id,
+            item_handle,
+            ids,
+        } => {
+            let object = create_host_object(*handle, *id, context);
+            if let Some(object) = object.as_object() {
+                for (index, id) in ids.iter().enumerate() {
+                    let item = create_host_object(*item_handle, *id, context);
+                    let _ = object.set(JsString::from(index.to_string()), item, false, context);
+                }
+            }
+            object
+        }
         Value::Array(items) => {
             let values: Vec<BoaValue> = items.iter().map(|item| to_boa(item, context)).collect();
             boa_engine::object::builtins::JsArray::from_iter(values, context).into()
@@ -347,6 +383,7 @@ impl HostHandle {
 const HOST_HANDLE_PROPERTY: &str = "__rustium_host";
 const HOST_ID_PROPERTY: &str = "__rustium_id";
 const EVENT_HOLDER: &str = "__rustiumEvents";
+const TIMER_PREFIX: &str = "timer:";
 
 /// Stores a JS callback in the GC-reachable global holder under `key`.
 fn store_event_callback(
@@ -361,6 +398,19 @@ fn store_event_callback(
         .ok_or_else(|| to_js_error(JsError::new("event holder is not an object")))?;
     holder.set(js_string!(key), callback, false, context)?;
     Ok(())
+}
+
+/// Removes a callback from the GC-reachable holder (timer cancellation).
+fn clear_stored_callback(key: &str, context: &mut Context) {
+    let Ok(holder) = context
+        .global_object()
+        .get(js_string!(EVENT_HOLDER), context)
+    else {
+        return;
+    };
+    if let Some(holder) = holder.as_object() {
+        let _ = holder.set(js_string!(key), BoaValue::undefined(), false, context);
+    }
 }
 
 /// `addEventListener` on an element: the receiver supplies the target
@@ -423,6 +473,21 @@ fn build_host_object(
             "className" => "setClassName",
             "tagName" => "setTagName",
             "title" => "setTitle",
+            "type" | "target" | "currentTarget" | "bubbles" | "cancelable" | "defaultPrevented" => {
+                "setReadOnlyEventProperty"
+            }
+            "color" => "setStyleColor",
+            "backgroundColor" => "setStyleBackgroundColor",
+            "fontSize" => "setStyleFontSize",
+            "width" => "setStyleWidth",
+            "height" => "setStyleHeight",
+            "margin" => "setStyleMargin",
+            "padding" => "setStylePadding",
+            "borderWidth" => "setStyleBorderWidth",
+            "borderColor" => "setStyleBorderColor",
+            "boxSizing" => "setStyleBoxSizing",
+            "display" => "setStyleDisplay",
+            "gap" => "setStyleGap",
             other => other,
         };
         let setter = bridge_method(handle, setter_method);
@@ -633,6 +698,92 @@ impl JsRuntime {
         self.context
             .register_global_builtin_callable(js_string!("addEventListener"), 3, registrar)
             .expect("static addEventListener name is valid");
+    }
+
+    /// Registers `setTimeout`/`setInterval`/`clearTimeout`/
+    /// `clearInterval` globals backed by a host bridge. Scheduling and
+    /// timekeeping stay in the bridge; this crate only stores the JS
+    /// callbacks in the GC-reachable holder.
+    ///
+    /// # Panics
+    /// Panics only if one of the four static global names is rejected.
+    pub fn define_timer_functions(&mut self, handle: HostHandle) {
+        let schedule = move |interval: bool| {
+            NativeFunction::from_copy_closure(move |_this, args, context| {
+                let delay = args
+                    .get(1)
+                    .and_then(BoaValue::as_number)
+                    .map_or(0, identifier);
+                let callback = args.first().cloned().unwrap_or_else(BoaValue::undefined);
+                let id = handle
+                    .call(
+                        0,
+                        "scheduleTimer",
+                        &[Value::Number(number(delay)), Value::Bool(interval)],
+                    )
+                    .map_err(to_js_error)?;
+                let id = id.as_number().ok_or_else(|| {
+                    to_js_error(JsError::new("scheduleTimer must return a numeric id"))
+                })?;
+                let key = format!("{TIMER_PREFIX}{}", identifier(id));
+                store_event_callback(&key, callback, context)?;
+                Ok(BoaValue::from(id))
+            })
+        };
+        self.context
+            .register_global_builtin_callable(js_string!("setTimeout"), 2, schedule(false))
+            .expect("static setTimeout name is valid");
+        self.context
+            .register_global_builtin_callable(js_string!("setInterval"), 2, schedule(true))
+            .expect("static setInterval name is valid");
+
+        let cancel = NativeFunction::from_copy_closure(move |_this, args, context| {
+            let id = args
+                .first()
+                .and_then(BoaValue::as_number)
+                .map_or(0, identifier);
+            handle
+                .call(0, "clearTimer", &[Value::Number(number(id))])
+                .map_err(to_js_error)?;
+            clear_stored_callback(&format!("{TIMER_PREFIX}{id}"), context);
+            Ok(BoaValue::undefined())
+        });
+        self.context
+            .register_global_builtin_callable(js_string!("clearTimeout"), 1, cancel.clone())
+            .expect("static clearTimeout name is valid");
+        self.context
+            .register_global_builtin_callable(js_string!("clearInterval"), 1, cancel)
+            .expect("static clearInterval name is valid");
+    }
+
+    /// Registers the method/property shape for a secondary host bridge
+    /// (e.g. `classList`, `NodeList` or `Event`) without creating a global
+    /// object. Returned host objects use this shape.
+    pub fn define_host_shape(
+        &mut self,
+        handle: HostHandle,
+        methods: &'static [&'static str],
+        properties: &'static [&'static str],
+    ) {
+        SHAPES.with(|map| {
+            map.borrow_mut()
+                .insert(handle.0, (methods.to_vec(), properties.to_vec()));
+        });
+    }
+
+    /// Calls a stored callback (event listener or timer) without
+    /// exposing the engine's global object to callers.
+    ///
+    /// # Errors
+    /// Returns [`JsError`] if the callback is missing or throws.
+    pub fn call_stored_callback(&mut self, key: &str, args: &[Value]) -> Result<Value, JsError> {
+        self.call_object_method(EVENT_HOLDER, key, args)
+    }
+
+    /// Drops a stored callback (called when a one-shot timer fires or a
+    /// timer is cancelled).
+    pub fn remove_stored_callback(&mut self, key: &str) {
+        clear_stored_callback(key, &mut self.context);
     }
 
     /// Copies a global property value to another name (e.g. expose the
