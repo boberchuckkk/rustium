@@ -301,7 +301,14 @@ pub fn render_page_with_scripts_and_security(
     let mut parsed_after = parsed.clone();
     parsed_after.tree = tree.clone();
     let stylesheets = rustium_html::stylesheets_from_document(&parsed_after);
-    let style_tree = rustium_style::recalc(&tree, &stylesheets);
+    let style_tree = rustium_style::recalc_with_context(
+        &tree,
+        &stylesheets,
+        rustium_style::ResolveContext {
+            containing_width: viewport.width,
+            containing_height: viewport.height,
+        },
+    );
     let display_list = rustium_layout::layout(&tree, &style_tree, viewport);
     let raster = rustium_renderer::Raster::try_paint(&display_list, viewport)?;
     let png = raster.encode_png()?;
@@ -370,7 +377,14 @@ pub fn render_page_with_images_and_security(
     let mut parsed_after = parsed.clone();
     parsed_after.tree = tree.clone();
     let stylesheets = rustium_html::stylesheets_from_document(&parsed_after);
-    let style_tree = rustium_style::recalc(&tree, &stylesheets);
+    let style_tree = rustium_style::recalc_with_context(
+        &tree,
+        &stylesheets,
+        rustium_style::ResolveContext {
+            containing_width: viewport.width,
+            containing_height: viewport.height,
+        },
+    );
     let mut image_errors = Vec::new();
     let display_list = rustium_layout::layout_with_images(
         &tree,
@@ -514,6 +528,43 @@ mod tests {
                 )
             }),
             "inline style must affect painted geometry"
+        );
+    }
+
+    #[test]
+    fn percentage_and_min_max_widths_reach_layout() {
+        let page = render_page(
+            "<!DOCTYPE html><html><head><style>\
+             #min { width: 10px; min-width: 120px; background-color: red; } \
+             #max { width: 200px; max-width: 50px; background-color: blue; } \
+             </style></head><body><div id=\"min\">a</div><div id=\"max\">b</div></body></html>",
+            Size {
+                width: 200.0,
+                height: 100.0,
+            },
+        )
+        .expect("static render");
+        let widths: Vec<f32> = page
+            .display_list
+            .items
+            .iter()
+            .filter_map(|item| {
+                if let rustium_layout::DisplayItem::Rect { rect, .. } = item
+                    && rect.w > 0.0
+                {
+                    Some(rect.w)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert!(
+            widths.iter().any(|&width| (width - 120.0).abs() < 1.0),
+            "{widths:?}"
+        );
+        assert!(
+            widths.iter().any(|&width| (width - 50.0).abs() < 1.0),
+            "{widths:?}"
         );
     }
 

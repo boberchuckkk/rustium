@@ -27,10 +27,11 @@ Planned priority order:
    `stopPropagation` (ADR-0039), and the inline `style` bridge
    (ADR-0040). The listener argument change is recorded as a
    compatibility note in ADR-0039 and the CHANGELOG.
-3. **P2 — CSS/layout.** Percentages and relative units, min/max sizes,
-   overflow/clipping/scrolling, flex grow/shrink/basis/wrap, grid named
-   lines/areas/dense packing, positioning. Every item needs tests, WPT
-   evidence where applicable and updated golden baselines.
+3. **P2 — CSS/layout.** Done so far: relative units and min/max sizes
+   (ADR-0041), row flex grow/shrink/basis/wrap (ADR-0042) and overflow
+   clipping (ADR-0043). Remaining: grid named lines/areas/dense packing,
+   positioning, scrolling/scrollbars and column wrapping. Every item
+   needs tests, WPT evidence where applicable and updated baselines.
 4. **P3 — Conformance evidence.** Rerun the 117 known html5lib-tree
    failures, reduce only what is upstream-fixable, raise the regression
    baseline after a real run, and never copy results without running them.

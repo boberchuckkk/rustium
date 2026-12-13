@@ -65,6 +65,54 @@ impl Color {
 /// A length in CSS pixels.
 pub type Px = f32;
 
+/// Unit of a declared length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LengthUnit {
+    /// Absolute CSS pixels.
+    Px,
+    /// Percentage of the containing block dimension.
+    Percent,
+    /// Multiple of the element's parent font size.
+    Em,
+    /// Multiple of the root font size.
+    Rem,
+}
+
+/// A declared length before computed-value resolution.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Length {
+    /// Numeric component (`12` for `12px` or `50` for `50%`).
+    pub value: f32,
+    /// Unit of the numeric component.
+    pub unit: LengthUnit,
+}
+
+impl Length {
+    /// Absolute pixel length.
+    #[must_use]
+    pub const fn px(value: f32) -> Self {
+        Self {
+            value,
+            unit: LengthUnit::Px,
+        }
+    }
+
+    /// Resolves the length to CSS pixels.
+    ///
+    /// Percentages use `containing`; `em` uses `font_size`, and `rem`
+    /// uses `root_font_size`. Negative values are clamped to zero.
+    #[must_use]
+    pub fn resolve(self, font_size: f32, root_font_size: f32, containing: f32) -> f32 {
+        let value = match self.unit {
+            LengthUnit::Px => self.value,
+            LengthUnit::Percent => self.value * containing / 100.0,
+            LengthUnit::Em => self.value * font_size,
+            LengthUnit::Rem => self.value * root_font_size,
+        };
+        value.max(0.0)
+    }
+}
+
 /// Typed declaration values supported by the implemented property set.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -72,8 +120,14 @@ pub enum Value {
     Color(Color),
     /// A length in pixels.
     Length(Px),
+    /// A length whose unit resolves during the style stage.
+    RelativeLength(Length),
+    /// Per-side relative lengths (`margin`/`padding`).
+    RelativeSides(Sides<Length>),
     /// An integer (grid spans in Phase 9).
     Integer(u32),
+    /// A non-negative number (`flex-grow`/`flex-shrink`).
+    Number(f32),
     /// Per-side lengths (resolved `margin`/`padding` shorthand).
     Box(Sides<Px>),
     /// Any other identifier (`display` keywords and, later, more).
@@ -93,10 +147,10 @@ pub struct Sides<T> {
     pub left: T,
 }
 
-impl Sides<Px> {
+impl<T: Copy> Sides<T> {
     /// A box with the same value on all four sides.
     #[must_use]
-    pub const fn uniform(value: Px) -> Self {
+    pub const fn uniform(value: T) -> Self {
         Self {
             top: value,
             right: value,
@@ -107,7 +161,7 @@ impl Sides<Px> {
 
     /// A box from the CSS 2-value shorthand: vertical, horizontal.
     #[must_use]
-    pub const fn from_vertical_horizontal(vertical: Px, horizontal: Px) -> Self {
+    pub const fn from_vertical_horizontal(vertical: T, horizontal: T) -> Self {
         Self {
             top: vertical,
             right: horizontal,
@@ -354,6 +408,40 @@ pub fn parse_length(text: &str) -> Option<Px> {
     None
 }
 
+/// Parses a length with the implemented units: `px`, `%`, `em`, `rem`
+/// and a bare `0`.
+#[must_use]
+pub fn parse_length_value(text: &str) -> Option<Length> {
+    let text = text.trim();
+    let (value, unit) = if let Some(value) = text.strip_suffix("px") {
+        (value, LengthUnit::Px)
+    } else if let Some(value) = text.strip_suffix('%') {
+        (value, LengthUnit::Percent)
+    } else if let Some(value) = text.strip_suffix("rem") {
+        (value, LengthUnit::Rem)
+    } else if let Some(value) = text.strip_suffix("em") {
+        (value, LengthUnit::Em)
+    } else if text == "0" {
+        return Some(Length::px(0.0));
+    } else {
+        return None;
+    };
+    let value = value.trim().parse::<f32>().ok()?;
+    if value < 0.0 {
+        return None;
+    }
+    Some(Length { value, unit })
+}
+
+fn parse_length_value_or_value(text: &str) -> Option<Value> {
+    let length = parse_length_value(text)?;
+    if length.unit == LengthUnit::Px {
+        Some(Value::Length(length.value))
+    } else {
+        Some(Value::RelativeLength(length))
+    }
+}
+
 /// Parses a typed declaration value based on the property name: known
 /// properties are validated strictly; unknown properties keep their value
 /// as an identifier (the style stage ignores them).
@@ -362,35 +450,58 @@ fn parse_value(property: &str, text: &str) -> Option<Value> {
     match property {
         "margin" | "padding" => {
             let parts: Vec<&str> = text.split_ascii_whitespace().collect();
-            let value = match parts.len() {
-                1 => Sides::uniform(parse_length(parts[0])?),
+            let sides: Sides<Length> = match parts.len() {
+                1 => Sides::uniform(parse_length_value(parts[0])?),
                 2 => Sides::from_vertical_horizontal(
-                    parse_length(parts[0])?,
-                    parse_length(parts[1])?,
+                    parse_length_value(parts[0])?,
+                    parse_length_value(parts[1])?,
                 ),
                 3 => Sides {
-                    top: parse_length(parts[0])?,
-                    right: parse_length(parts[1])?,
-                    bottom: parse_length(parts[2])?,
-                    left: parse_length(parts[1])?,
+                    top: parse_length_value(parts[0])?,
+                    right: parse_length_value(parts[1])?,
+                    bottom: parse_length_value(parts[2])?,
+                    left: parse_length_value(parts[1])?,
                 },
                 4 => Sides {
-                    top: parse_length(parts[0])?,
-                    right: parse_length(parts[1])?,
-                    bottom: parse_length(parts[2])?,
-                    left: parse_length(parts[3])?,
+                    top: parse_length_value(parts[0])?,
+                    right: parse_length_value(parts[1])?,
+                    bottom: parse_length_value(parts[2])?,
+                    left: parse_length_value(parts[3])?,
                 },
                 _ => return None,
             };
-            Some(Value::Box(value))
+            if sides.top.unit == sides.right.unit
+                && sides.right.unit == sides.bottom.unit
+                && sides.bottom.unit == sides.left.unit
+                && sides.top.unit == LengthUnit::Px
+            {
+                Some(Value::Box(Sides {
+                    top: sides.top.value,
+                    right: sides.right.value,
+                    bottom: sides.bottom.value,
+                    left: sides.left.value,
+                }))
+            } else {
+                Some(Value::RelativeSides(sides))
+            }
         }
         "color" | "background-color" | "border-color" => Some(Value::Color(parse_color(text)?)),
-        "width" | "height" | "border-width" | "font-size" => {
-            Some(Value::Length(parse_length(text)?))
-        }
+        "width" | "height" | "min-width" | "max-width" | "min-height" | "max-height"
+        | "border-width" | "font-size" | "flex-basis" => parse_length_value_or_value(text),
         "gap" => {
             let first = text.split_whitespace().next().unwrap_or_default();
-            Some(Value::Length(parse_length(first)?))
+            parse_length_value_or_value(first)
+        }
+        "flex-grow" | "flex-shrink" => {
+            let number = text.trim().parse::<f32>().ok()?;
+            (number >= 0.0).then_some(Value::Number(number))
+        }
+        "flex-wrap" => {
+            let ident = text.trim().to_ascii_lowercase();
+            match ident.as_str() {
+                "nowrap" | "wrap" => Some(Value::Ident(ident)),
+                _ => None,
+            }
         }
         "grid-column" | "grid-row" => {
             let ident = text.trim().to_ascii_lowercase();
@@ -411,6 +522,13 @@ fn parse_value(property: &str, text: &str) -> Option<Value> {
                     Some(Value::Ident(ident))
                 }
                 _ => None, // Other display values are a later phase.
+            }
+        }
+        "overflow" => {
+            let ident = text.trim().to_ascii_lowercase();
+            match ident.as_str() {
+                "visible" | "hidden" | "auto" | "scroll" => Some(Value::Ident(ident)),
+                _ => None,
             }
         }
         "box-sizing" => {
@@ -1184,15 +1302,47 @@ mod tests {
     }
 
     #[test]
+    fn relative_lengths_are_parsed() {
+        assert_eq!(
+            parse_length_value("50%"),
+            Some(Length {
+                value: 50.0,
+                unit: LengthUnit::Percent
+            })
+        );
+        assert_eq!(
+            parse_length_value("1.5em"),
+            Some(Length {
+                value: 1.5,
+                unit: LengthUnit::Em
+            })
+        );
+        assert_eq!(
+            parse_length_value("2rem"),
+            Some(Length {
+                value: 2.0,
+                unit: LengthUnit::Rem
+            })
+        );
+        assert!(parse_length_value("-1em").is_none());
+    }
+
+    #[test]
     fn invalid_parts_are_counted_not_fatal() {
         let sheet = parse(
             "@media screen { p { color: red; } } p { color: #zz; margin: 1em; } .ok { color: blue; }",
         );
-        assert_eq!(sheet.rules.len(), 1);
+        assert_eq!(sheet.rules.len(), 2);
         assert_eq!(sheet.ignored_rules, 1); // @media block
-        assert_eq!(sheet.ignored_declarations, 2); // bad color + em length
+        // Only the bad color is ignored; `1em` is now a valid relative
+        // length (ADR-0041).
+        assert_eq!(sheet.ignored_declarations, 1);
         assert_eq!(
             sheet.rules[0].selectors[0],
+            Selector::compound(vec![SimpleSelector::Tag("p".into())])
+        );
+        assert_eq!(
+            sheet.rules[1].selectors[0],
             Selector::compound(vec![SimpleSelector::Class("ok".into())])
         );
     }

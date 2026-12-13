@@ -8,13 +8,15 @@ or is absent; nothing below is presented as working.
 - HTML: html5ever tree construction; vendored WPT tree corpus passes
   94.0% of runnable cases (117 known failures). Some newer tag sets and
   processing-instruction states are upstream gaps.
-- CSS: px-only lengths; no percentages/em/rem, `calc()`, custom
+- CSS: `px`, `%`, `em`, `rem` lengths and min/max sizes are resolved in
+  the style stage (ADR-0041). Still absent: `calc()`, custom
   properties, layers, media queries, pseudo-elements beyond the
-  implemented pseudo-class subset. No `border` shorthand, per-side
-  borders, min/max size, transforms, gradients, filters.
-- Layout: block/inline/flex/grid subsets; no wrapping in flex, no
-  grow/shrink/basis, no named grid lines/areas/dense packing, no
-  floats, positioning, overflow clipping or scrolling.
+  implemented pseudo-class subset, `border` shorthand, per-side
+  borders, transforms, gradients and filters.
+- Layout: row flex grow/shrink/basis/wrap and overflow clipping are
+  implemented (ADRs 0042–0043). Still absent: column wrapping,
+  scrolling/scrollbars, named grid lines/areas/dense packing, floats
+  and positioning. Text clipping under `overflow` is approximate.
 - Text: embedded Go Regular; no shaping/kerning, no complex scripts,
   no UAX #14 line breaking, no `vertical-align`.
 

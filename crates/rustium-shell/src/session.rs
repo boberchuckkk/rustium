@@ -129,7 +129,14 @@ impl PageSession {
             template_contents: template_contents.clone(),
         };
         let stylesheets = rustium_html::stylesheets_from_document(&parsed_after);
-        let style_tree = rustium_style::recalc(&tree, &stylesheets);
+        let style_tree = rustium_style::recalc_with_context(
+            &tree,
+            &stylesheets,
+            rustium_style::ResolveContext {
+                containing_width: viewport.width,
+                containing_height: viewport.height,
+            },
+        );
         let display_list = rustium_layout::layout(&tree, &style_tree, viewport);
         let raster = rustium_renderer::Raster::try_paint(&display_list, viewport)?;
         let png = raster.encode_png()?;

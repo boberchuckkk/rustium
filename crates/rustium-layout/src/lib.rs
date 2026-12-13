@@ -50,9 +50,13 @@
 pub mod a11y;
 pub mod hit;
 
+pub use std::collections::HashMap;
+
 pub use rustium_css::Color;
 use rustium_dom::{NodeId, NodeKind, Tree};
-use rustium_style::{AlignItems, ComputedStyle, Display, FlexDirection, JustifyContent, StyleTree};
+use rustium_style::{
+    AlignItems, ComputedStyle, Display, FlexDirection, FlexWrap, JustifyContent, StyleTree,
+};
 use rustium_text::{LineMetrics, advance, measure, metrics, resolve_visual};
 
 /// Version of the `rustium-layout` crate (equal to the workspace version).
@@ -151,6 +155,19 @@ pub struct DisplayList {
     pub hits: hit::HitMap,
 }
 
+fn intersect_rect(a: Rect, b: Rect) -> Rect {
+    let x = a.x.max(b.x);
+    let y = a.y.max(b.y);
+    let right = (a.x + a.w).min(b.x + b.w);
+    let bottom = (a.y + a.h).min(b.y + b.h);
+    Rect {
+        x,
+        y,
+        w: (right - x).max(0.0),
+        h: (bottom - y).max(0.0),
+    }
+}
+
 /// Lays out a document into a [`DisplayList`].
 ///
 /// The document is laid out at `viewport.width`; the resulting canvas
@@ -179,6 +196,7 @@ pub fn layout_with_images(
         owners: Vec::new(),
         current_owner: None,
         bottom: viewport.height,
+        content_rects: HashMap::new(),
         images: resolver,
         image_errors: errors,
     };
@@ -195,6 +213,7 @@ pub fn layout_with_images(
         }
         y = builder.layout_block(child, 0.0, y, width);
     }
+    builder.apply_overflow_clips();
     let hits = hit::build_hit_map_from_owners(&builder.items, &builder.owners);
     DisplayList {
         size: Size {
@@ -223,6 +242,7 @@ pub fn layout_with_hits(
         owners: Vec::new(),
         current_owner: None,
         bottom: viewport.height,
+        content_rects: HashMap::new(),
         images: resolver,
         image_errors: errors,
     };
@@ -234,6 +254,7 @@ pub fn layout_with_hits(
         }
         y = builder.layout_block(child, 0.0, y, width);
     }
+    builder.apply_overflow_clips();
     let hits = hit::build_hit_map_from_owners(&builder.items, &builder.owners);
     let returned = hits.clone();
     (
@@ -314,6 +335,8 @@ struct ListBuilder<'a> {
     current_owner: Option<NodeId>,
     /// Bottom-most painted content so far (canvas height candidate).
     bottom: f32,
+    /// Content boxes used to clip descendants of overflow-hidden nodes.
+    content_rects: HashMap<NodeId, Rect>,
     /// Resolver for `<img>` sources (ADR-0017).
     images: &'a dyn ImageResolver,
     /// Sink for unresolvable image sources.
@@ -394,6 +417,16 @@ impl ListBuilder<'_> {
             (None, _) => available,
         }
         .min(available);
+        let content_width = style.clamp_width(content_width);
+        self.content_rects.insert(
+            node,
+            Rect {
+                x: content_x,
+                y: content_y,
+                w: content_width,
+                h: 0.0,
+            },
+        );
 
         // Paint the element's padding-box background BEFORE its content
         // (background must never cover text). The height is not known
@@ -468,6 +501,10 @@ impl ListBuilder<'_> {
             }
             (None, _) => measured_height,
         };
+        let content_height = style.clamp_height(content_height);
+        if let Some(rect) = self.content_rects.get_mut(&node) {
+            rect.h = content_height;
+        }
         let border_box_height = content_height + padding.top + padding.bottom + 2.0 * border;
         let outer_bottom = y + border_box_height + margin.bottom;
         self.bottom = self.bottom.max(outer_bottom);
@@ -599,6 +636,7 @@ impl ListBuilder<'_> {
             owners: Vec::new(),
             current_owner: None,
             bottom: 0.0,
+            content_rects: HashMap::new(),
             images: self.images,
             image_errors: &mut Vec::new(),
         };
@@ -653,78 +691,227 @@ impl ListBuilder<'_> {
                 self.tree.is_element(child) && self.style(child).display != Display::None
             })
             .collect();
+        if items.is_empty() {
+            return content_y;
+        }
         let column = style.flex_direction == FlexDirection::Column;
         let unbounded_width = 1_000_000.0;
-        let measured: Vec<(NodeId, Size)> = items
+        let gap = style.gap;
+        let measured: Vec<(NodeId, Size, f32)> = items
             .iter()
             .map(|&child| {
+                let child_style = self.style(child);
                 let size = if column {
                     self.measure_intrinsic(child, content_width)
                 } else {
                     self.measure_intrinsic(child, unbounded_width)
                 };
-                (child, size)
+                let intrinsic = if column { size.height } else { size.width };
+                let basis = child_style.flex_basis.unwrap_or(intrinsic);
+                (child, size, basis)
             })
             .collect();
-        let main_total: f32 = measured
-            .iter()
-            .map(|(_, size)| if column { size.height } else { size.width })
-            .sum();
-        // A column container has auto height, so it has no free main
-        // space to distribute; justify-content is a no-op there.
-        let container_main = if column { main_total } else { content_width };
-        let gaps = measured.len().saturating_sub(1) as f32 * style.gap;
-        let free = (container_main - main_total - gaps).max(0.0);
-        let extra = if style.justify_content == JustifyContent::SpaceBetween && measured.len() > 1 {
-            free / (measured.len() - 1) as f32
-        } else {
-            0.0
-        };
-        let mut cursor = match style.justify_content {
-            JustifyContent::Center => free / 2.0,
-            JustifyContent::FlexEnd => free,
-            JustifyContent::FlexStart | JustifyContent::SpaceBetween => 0.0,
-        };
-        let cross_max = measured
-            .iter()
-            .map(|(_, size)| if column { size.width } else { size.height })
-            .fold(0.0_f32, f32::max);
 
-        for (child, size) in measured {
-            let cross = if column { size.width } else { size.height };
-            let cross_offset = match style.align_items {
-                AlignItems::Stretch | AlignItems::FlexStart => 0.0,
-                AlignItems::Center => (cross_max - cross) / 2.0,
-                AlignItems::FlexEnd => cross_max - cross,
-            };
-            let margin = self.style(child).margin;
-            let (item_x, item_y, item_width) = if column {
-                (content_x + cross_offset, content_y + cursor, content_width)
+        // Wrapping is implemented for row containers; a column has no
+        // definite cross size to wrap against (documented limitation).
+        let mut lines: Vec<Vec<usize>> = Vec::new();
+        if !column && style.flex_wrap == FlexWrap::Wrap {
+            let mut current = Vec::new();
+            let mut used = 0.0_f32;
+            for (index, (_, _, basis)) in measured.iter().enumerate() {
+                let addition = if current.is_empty() {
+                    *basis
+                } else {
+                    gap + *basis
+                };
+                if !current.is_empty() && used + addition > content_width {
+                    lines.push(std::mem::take(&mut current));
+                    used = *basis;
+                } else {
+                    used += addition;
+                }
+                current.push(index);
+            }
+            if !current.is_empty() {
+                lines.push(current);
+            }
+        } else {
+            lines.push((0..measured.len()).collect());
+        }
+
+        let mut line_y = content_y;
+        for line in lines {
+            let total_basis: f32 = line.iter().map(|&index| measured[index].2).sum();
+            let gaps = line.len().saturating_sub(1) as f32 * gap;
+            let container_main = if column {
+                total_basis + gaps
             } else {
-                (content_x + cursor, content_y + cross_offset, size.width)
+                content_width
             };
-            let first_item = self.items.len();
-            self.layout_block(
-                child,
-                item_x - margin.left,
-                item_y - margin.top,
-                item_width + margin.left + margin.right,
-            );
-            if style.align_items == AlignItems::Stretch {
-                for item in &mut self.items[first_item..] {
-                    if let DisplayItem::Rect { rect, .. } = item {
-                        rect.h = cross_max;
-                        break;
+            let mut free = container_main - total_basis - gaps;
+            let mut sizes: Vec<f32> = line.iter().map(|&index| measured[index].2).collect();
+            let grow_sum: f32 = line
+                .iter()
+                .map(|&index| self.style(measured[index].0).flex_grow)
+                .sum();
+            let shrink_sum: f32 = line
+                .iter()
+                .map(|&index| {
+                    let child_style = self.style(measured[index].0);
+                    child_style.flex_shrink * measured[index].2
+                })
+                .sum();
+            if free > 0.0 && grow_sum > 0.0 {
+                for (position, &index) in line.iter().enumerate() {
+                    let grow = self.style(measured[index].0).flex_grow;
+                    sizes[position] += free * grow / grow_sum;
+                }
+                free = 0.0;
+            } else if free < 0.0 && shrink_sum > 0.0 {
+                let deficit = -free;
+                for (position, &index) in line.iter().enumerate() {
+                    let child_style = self.style(measured[index].0);
+                    let weight = child_style.flex_shrink * measured[index].2;
+                    sizes[position] = (sizes[position] - deficit * weight / shrink_sum).max(0.0);
+                }
+                free = 0.0;
+            }
+            let extra = if style.justify_content == JustifyContent::SpaceBetween && line.len() > 1 {
+                free / (line.len() - 1) as f32
+            } else {
+                0.0
+            };
+            let mut cursor = match style.justify_content {
+                JustifyContent::Center => free / 2.0,
+                JustifyContent::FlexEnd => free,
+                JustifyContent::FlexStart | JustifyContent::SpaceBetween => 0.0,
+            };
+            let cross_max = line
+                .iter()
+                .map(|&index| {
+                    let size = measured[index].1;
+                    if column { size.width } else { size.height }
+                })
+                .fold(0.0_f32, f32::max);
+
+            for (position, &index) in line.iter().enumerate() {
+                let (child, size, _) = measured[index];
+                let cross = if column { size.width } else { size.height };
+                let cross_offset = match style.align_items {
+                    AlignItems::Stretch | AlignItems::FlexStart => 0.0,
+                    AlignItems::Center => (cross_max - cross) / 2.0,
+                    AlignItems::FlexEnd => cross_max - cross,
+                };
+                let margin = self.style(child).margin;
+                let (item_x, item_y, item_width) = if column {
+                    (content_x + cross_offset, line_y + cursor, content_width)
+                } else {
+                    (content_x + cursor, line_y + cross_offset, sizes[position])
+                };
+                let first_item = self.items.len();
+                self.layout_block(
+                    child,
+                    item_x - margin.left,
+                    item_y - margin.top,
+                    item_width + margin.left + margin.right,
+                );
+                if style.align_items == AlignItems::Stretch {
+                    for item in &mut self.items[first_item..] {
+                        if let DisplayItem::Rect { rect, .. } = item {
+                            rect.h = cross_max;
+                            break;
+                        }
                     }
                 }
+                let advance = if column { size.height } else { sizes[position] };
+                cursor += advance + gap + extra;
             }
-            cursor += if column { size.height } else { size.width } + style.gap + extra;
+            line_y += if column { cursor } else { cross_max + gap };
         }
         if column {
-            content_y + cursor
+            line_y
         } else {
-            content_y + cross_max
+            (line_y - gap).max(content_y)
         }
+    }
+
+    /// Clips painted descendants to the content boxes of ancestors whose
+    /// `overflow` is not `visible`. Text is kept or dropped by its
+    /// approximate box center; glyph-level clipping is not implemented.
+    fn apply_overflow_clips(&mut self) {
+        let items = std::mem::take(&mut self.items);
+        let owners = std::mem::take(&mut self.owners);
+        let mut kept_items = Vec::new();
+        let mut kept_owners = Vec::new();
+        for (item, owner) in items.into_iter().zip(owners) {
+            let clip = owner.and_then(|node| self.clip_for(node));
+            let Some(clip) = clip else {
+                kept_items.push(item);
+                kept_owners.push(owner);
+                continue;
+            };
+            let kept = match item {
+                DisplayItem::Rect { rect, color } => {
+                    let rect = intersect_rect(rect, clip);
+                    (rect.w > 0.0 && rect.h > 0.0).then_some(DisplayItem::Rect { rect, color })
+                }
+                DisplayItem::Image { rect, image } => {
+                    let rect = intersect_rect(rect, clip);
+                    (rect.w > 0.0 && rect.h > 0.0).then_some(DisplayItem::Image { rect, image })
+                }
+                DisplayItem::Text {
+                    x,
+                    y,
+                    text,
+                    color,
+                    font_size,
+                } => {
+                    let width = text.chars().count() as f32 * font_size * 0.6;
+                    let box_rect = Rect {
+                        x,
+                        y: y - font_size,
+                        w: width,
+                        h: font_size * 1.4,
+                    };
+                    let center_x = box_rect.x + box_rect.w / 2.0;
+                    let center_y = box_rect.y + box_rect.h / 2.0;
+                    let inside = center_x >= clip.x
+                        && center_x <= clip.x + clip.w
+                        && center_y >= clip.y
+                        && center_y <= clip.y + clip.h;
+                    inside.then_some(DisplayItem::Text {
+                        x,
+                        y,
+                        text,
+                        color,
+                        font_size,
+                    })
+                }
+            };
+            if let Some(item) = kept {
+                kept_items.push(item);
+                kept_owners.push(owner);
+            }
+        }
+        self.items = kept_items;
+        self.owners = kept_owners;
+    }
+
+    fn clip_for(&self, node: NodeId) -> Option<Rect> {
+        let mut clip: Option<Rect> = None;
+        let mut current = self.tree.parent(node);
+        while let Some(ancestor) = current {
+            if self.style(ancestor).overflow.clips()
+                && let Some(rect) = self.content_rects.get(&ancestor)
+            {
+                clip = Some(match clip {
+                    None => *rect,
+                    Some(existing) => intersect_rect(existing, *rect),
+                });
+            }
+            current = self.tree.parent(ancestor);
+        }
+        clip
     }
 
     /// Flattens `node`'s children into inline pieces in document order:
@@ -971,12 +1158,19 @@ mod tests {
     use super::*;
     use rustium_html::parse_document;
     use rustium_html::stylesheets_from_document;
-    use rustium_style::recalc;
+    use rustium_style::recalc_with_context;
 
     fn render(html: &str, viewport: (f32, f32)) -> DisplayList {
         let parsed = parse_document(html).expect("parse");
         let sheets = stylesheets_from_document(&parsed);
-        let styles = recalc(&parsed.tree, &sheets);
+        let styles = recalc_with_context(
+            &parsed.tree,
+            &sheets,
+            rustium_style::ResolveContext {
+                containing_width: viewport.0,
+                containing_height: viewport.1,
+            },
+        );
         layout(
             &parsed.tree,
             &styles,
@@ -1049,6 +1243,76 @@ mod tests {
         let between_positions = text_positions(&between);
         assert_eq!(start_positions[0].1, between_positions[0].1);
         assert!(between_positions[2].1 > start_positions[2].1);
+    }
+
+    #[test]
+    fn flex_grow_and_shrink_change_item_widths() {
+        let html = |extra: &str| {
+            format!(
+                "<!DOCTYPE html><html><head><style>.row {{ display: flex; }} \
+                 .row > div {{ width: 150px; background-color: red; {extra} }}\
+                 </style></head><body><div class=\"row\"><div>A</div><div>B</div></div></body></html>"
+            )
+        };
+        let widths = |html: &str| {
+            let dl = render(html, (200.0, 100.0));
+            let mut result: Vec<f32> = dl
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    DisplayItem::Rect { rect, color } if color.r == 255 => Some(rect.w),
+                    _ => None,
+                })
+                .collect();
+            result.sort_by(f32::total_cmp);
+            result
+        };
+        let base = widths(&html("flex-shrink: 0;"));
+        let shrunk = widths(&html("flex-shrink: 1;"));
+        assert!(
+            shrunk.iter().all(|&width| width < base[0]),
+            "{base:?} {shrunk:?}"
+        );
+        let grown = widths(&html("flex-basis: 20px; flex-grow: 1; flex-shrink: 0;"));
+        assert!(grown.iter().all(|&width| width > 20.0), "{grown:?}");
+    }
+
+    #[test]
+    fn overflow_hidden_clips_descendant_rects() {
+        let html = |overflow: &str| {
+            format!(
+                "<!DOCTYPE html><html><head><style>\
+                 .box {{ width: 100px; height: 10px; overflow: {overflow}; }} \
+                 .box > div {{ height: 100px; background-color: red; }}\
+                 </style></head><body><div class=\"box\"><div>x</div></div></body></html>"
+            )
+        };
+        let red_height = |html: &str| {
+            render(html, (300.0, 100.0))
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    DisplayItem::Rect { rect, color } if color.r == 255 => Some(rect.h),
+                    _ => None,
+                })
+                .expect("child rectangle")
+        };
+        assert!(red_height(&html("visible")) > 90.0);
+        assert!(red_height(&html("hidden")) <= 10.1);
+    }
+
+    #[test]
+    fn flex_wrap_creates_multiple_lines() {
+        let html = "<!DOCTYPE html><html><head><style>\
+            .row { display: flex; flex-wrap: wrap; } \
+            .row > div { width: 120px; background-color: red; }\
+            </style></head><body><div class=\"row\"><div>A</div><div>B</div></div></body></html>";
+        let positions = text_positions(&render(html, (200.0, 100.0)));
+        assert_eq!(positions.len(), 2);
+        assert!(
+            (positions[0].2 - positions[1].2).abs() > 1.0,
+            "wrapped items must be on different lines: {positions:?}"
+        );
     }
 
     #[test]

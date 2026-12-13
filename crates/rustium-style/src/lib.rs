@@ -27,8 +27,8 @@
 use std::collections::HashMap;
 
 use rustium_css::{
-    AttributeMatcher, Color, Combinator, CompoundSelector, PseudoClass, Px, Selector,
-    SimpleSelector, Stylesheet, Value,
+    AttributeMatcher, Color, Combinator, CompoundSelector, Length, PseudoClass, Px, Selector,
+    Sides, SimpleSelector, Stylesheet, Value,
 };
 use rustium_dom::{NodeId, NodeKind, Tree};
 
@@ -114,6 +114,39 @@ pub enum FlexDirection {
     Column,
 }
 
+/// How overflowing content is handled. `auto`/`scroll` currently clip
+/// like `hidden`; scrollbars and scrolling are not implemented yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Overflow {
+    /// Content may paint outside the box (initial).
+    #[default]
+    Visible,
+    /// Content outside the box is clipped.
+    Hidden,
+    /// Clipping with a future scrollbar (currently clips only).
+    Auto,
+    /// Clipping with a future scrollbar (currently clips only).
+    Scroll,
+}
+
+impl Overflow {
+    /// Whether this value clips descendant paint.
+    #[must_use]
+    pub const fn clips(self) -> bool {
+        !matches!(self, Self::Visible)
+    }
+}
+
+/// Whether flex items may wrap onto multiple lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FlexWrap {
+    /// Single line (initial value).
+    #[default]
+    NoWrap,
+    /// Pack items into as many lines as needed.
+    Wrap,
+}
+
 /// Main-axis free-space distribution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum JustifyContent {
@@ -160,22 +193,31 @@ pub struct Spacing {
 struct DeclaredValues {
     color: Option<Color>,
     background_color: Option<Color>,
-    font_size: Option<Px>,
-    margin: Option<Spacing>,
-    padding: Option<Spacing>,
+    font_size: Option<Length>,
+    margin: Option<Sides<Length>>,
+    padding: Option<Sides<Length>>,
     display: Option<Display>,
     flex_direction: Option<FlexDirection>,
+    flex_wrap: Option<FlexWrap>,
+    flex_grow: Option<f32>,
+    flex_shrink: Option<f32>,
+    flex_basis: Option<Length>,
     justify_content: Option<JustifyContent>,
     align_items: Option<AlignItems>,
     grid_columns: Option<GridColumns>,
-    gap: Option<Px>,
+    gap: Option<Length>,
     column_span: Option<u32>,
     row_span: Option<u32>,
-    width: Option<Px>,
-    height: Option<Px>,
-    border_width: Option<Px>,
+    width: Option<Length>,
+    height: Option<Length>,
+    min_width: Option<Length>,
+    max_width: Option<Length>,
+    min_height: Option<Length>,
+    max_height: Option<Length>,
+    border_width: Option<Length>,
     border_color: Option<Color>,
     box_sizing: Option<BoxSizing>,
+    overflow: Option<Overflow>,
 }
 
 /// The fully resolved style of one element.
@@ -199,6 +241,14 @@ pub struct ComputedStyle {
     pub display: Display,
     /// Flex main axis. Not inherited; initial: row.
     pub flex_direction: FlexDirection,
+    /// Whether items wrap. Not inherited; initial: nowrap.
+    pub flex_wrap: FlexWrap,
+    /// Main-axis growth factor. Not inherited; initial: 0.
+    pub flex_grow: f32,
+    /// Main-axis shrink factor. Not inherited; initial: 1.
+    pub flex_shrink: f32,
+    /// Preferred main size before grow/shrink (`None` = intrinsic).
+    pub flex_basis: Option<Px>,
     /// Flex main-axis distribution. Not inherited; initial: flex-start.
     pub justify_content: JustifyContent,
     /// Flex cross-axis alignment. Not inherited; initial: stretch.
@@ -215,12 +265,22 @@ pub struct ComputedStyle {
     pub width: Option<Px>,
     /// Declared content/preferred height in CSS pixels (`None` = auto).
     pub height: Option<Px>,
+    /// Resolved minimum content width (`None` = no minimum).
+    pub min_width: Option<Px>,
+    /// Resolved maximum content width (`None` = no maximum).
+    pub max_width: Option<Px>,
+    /// Resolved minimum content height (`None` = no minimum).
+    pub min_height: Option<Px>,
+    /// Resolved maximum content height (`None` = no maximum).
+    pub max_height: Option<Px>,
     /// Uniform border width in CSS pixels (initial: 0).
     pub border_width: Px,
     /// Uniform border color (initial: transparent).
     pub border_color: Color,
     /// Interpretation of declared width/height (initial: content-box).
     pub box_sizing: BoxSizing,
+    /// Overflow handling for descendants (initial: visible).
+    pub overflow: Overflow,
 }
 
 impl Default for ComputedStyle {
@@ -241,6 +301,10 @@ impl ComputedStyle {
             padding: Spacing::default(),
             display: Display::Block,
             flex_direction: FlexDirection::default(),
+            flex_wrap: FlexWrap::default(),
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            flex_basis: None,
             justify_content: JustifyContent::default(),
             align_items: AlignItems::default(),
             grid_columns: GridColumns::default(),
@@ -249,10 +313,42 @@ impl ComputedStyle {
             row_span: 1,
             width: None,
             height: None,
+            min_width: None,
+            max_width: None,
+            min_height: None,
+            max_height: None,
             border_width: 0.0,
             border_color: Color::TRANSPARENT,
             box_sizing: BoxSizing::default(),
+            overflow: Overflow::default(),
         }
+    }
+
+    /// Applies resolved `min-width`/`max-width` to a used content width.
+    #[must_use]
+    pub fn clamp_width(&self, width: Px) -> Px {
+        let mut width = width.max(0.0);
+        if let Some(min) = self.min_width {
+            width = width.max(min);
+        }
+        if let Some(max) = self.max_width {
+            width = width.min(max);
+        }
+        width
+    }
+
+    /// Applies resolved `min-height`/`max-height` to a used content
+    /// height.
+    #[must_use]
+    pub fn clamp_height(&self, height: Px) -> Px {
+        let mut height = height.max(0.0);
+        if let Some(min) = self.min_height {
+            height = height.max(min);
+        }
+        if let Some(max) = self.max_height {
+            height = height.min(max);
+        }
+        height
     }
 }
 
@@ -358,13 +454,42 @@ fn build_cascade<'d>(
     entries
 }
 
-/// Computes styles for the whole document.
+/// Containing-block dimensions used to resolve percentage lengths.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResolveContext {
+    /// Width of the containing block in CSS pixels.
+    pub containing_width: f32,
+    /// Height of the containing block in CSS pixels.
+    pub containing_height: f32,
+}
+
+impl Default for ResolveContext {
+    fn default() -> Self {
+        Self {
+            containing_width: 800.0,
+            containing_height: 600.0,
+        }
+    }
+}
+
+/// Computes styles for the whole document with default dimensions.
+#[must_use]
+pub fn recalc(tree: &Tree, stylesheets: &[Stylesheet]) -> StyleTree {
+    recalc_with_context(tree, stylesheets, ResolveContext::default())
+}
+
+/// Computes styles for the whole document using `context` to resolve
+/// percentages. Callers with a known viewport should pass it here.
 ///
 /// Walks the tree from the document root in document order, applying the
 /// cascade for each element and inheriting from the parent element's
 /// computed style.
 #[must_use]
-pub fn recalc(tree: &Tree, stylesheets: &[Stylesheet]) -> StyleTree {
+pub fn recalc_with_context(
+    tree: &Tree,
+    stylesheets: &[Stylesheet],
+    context: ResolveContext,
+) -> StyleTree {
     let ua_sheet = rustium_css::parse(USER_AGENT_STYLESHEET);
     let ua_sheets = std::slice::from_ref(&ua_sheet);
     let mut order = 0;
@@ -397,7 +522,7 @@ pub fn recalc(tree: &Tree, stylesheets: &[Stylesheet]) -> StyleTree {
                 apply_declaration(&mut declared, &declaration);
             }
         }
-        style_tree.insert(node, resolve(declared, &parent_style));
+        style_tree.insert(node, resolve(declared, &parent_style, context));
     }
     style_tree
 }
@@ -423,17 +548,50 @@ fn nearest_element_ancestor_style(
     root_style.clone()
 }
 
+fn declared_length(value: &Value) -> Option<Length> {
+    match value {
+        Value::Length(px) => Some(Length::px(*px)),
+        Value::RelativeLength(length) => Some(*length),
+        _ => None,
+    }
+}
+
+fn declared_sides(value: &Value) -> Option<Sides<Length>> {
+    match value {
+        Value::Box(sides) => Some(Sides {
+            top: Length::px(sides.top),
+            right: Length::px(sides.right),
+            bottom: Length::px(sides.bottom),
+            left: Length::px(sides.left),
+        }),
+        Value::RelativeSides(sides) => Some(*sides),
+        _ => None,
+    }
+}
+
 /// Applies one declaration (later applications win).
 fn apply_declaration(declared: &mut DeclaredValues, declaration: &rustium_css::Declaration) {
     match (declaration.property.as_str(), &declaration.value) {
         ("color", Value::Color(color)) => declared.color = Some(*color),
         ("background-color", Value::Color(color)) => declared.background_color = Some(*color),
-        ("font-size", Value::Length(px)) => declared.font_size = Some(*px),
-        ("gap", Value::Length(px)) => declared.gap = Some((*px).max(0.0)),
-        ("width", Value::Length(px)) => declared.width = Some((*px).max(0.0)),
-        ("height", Value::Length(px)) => declared.height = Some((*px).max(0.0)),
-        ("border-width", Value::Length(px)) => declared.border_width = Some((*px).max(0.0)),
+        ("font-size", _) => declared.font_size = declared_length(&declaration.value),
+        ("gap", _) => declared.gap = declared_length(&declaration.value),
+        ("width", _) => declared.width = declared_length(&declaration.value),
+        ("height", _) => declared.height = declared_length(&declaration.value),
+        ("min-width", _) => declared.min_width = declared_length(&declaration.value),
+        ("max-width", _) => declared.max_width = declared_length(&declaration.value),
+        ("min-height", _) => declared.min_height = declared_length(&declaration.value),
+        ("max-height", _) => declared.max_height = declared_length(&declaration.value),
+        ("border-width", _) => declared.border_width = declared_length(&declaration.value),
         ("border-color", Value::Color(color)) => declared.border_color = Some(*color),
+        ("overflow", Value::Ident(ident)) => {
+            declared.overflow = Some(match ident.as_str() {
+                "hidden" => Overflow::Hidden,
+                "auto" => Overflow::Auto,
+                "scroll" => Overflow::Scroll,
+                _ => Overflow::Visible,
+            });
+        }
         ("box-sizing", Value::Ident(ident)) => {
             declared.box_sizing = Some(match ident.as_str() {
                 "border-box" => BoxSizing::BorderBox,
@@ -442,22 +600,8 @@ fn apply_declaration(declared: &mut DeclaredValues, declaration: &rustium_css::D
         }
         ("grid-column", Value::Integer(span)) => declared.column_span = Some((*span).max(1)),
         ("grid-row", Value::Integer(span)) => declared.row_span = Some((*span).max(1)),
-        ("margin", Value::Box(sides)) => {
-            declared.margin = Some(Spacing {
-                top: sides.top,
-                right: sides.right,
-                bottom: sides.bottom,
-                left: sides.left,
-            });
-        }
-        ("padding", Value::Box(sides)) => {
-            declared.padding = Some(Spacing {
-                top: sides.top,
-                right: sides.right,
-                bottom: sides.bottom,
-                left: sides.left,
-            });
-        }
+        ("margin", _) => declared.margin = declared_sides(&declaration.value),
+        ("padding", _) => declared.padding = declared_sides(&declaration.value),
         ("display", Value::Ident(ident)) => {
             declared.display = Some(match ident.as_str() {
                 "none" => Display::None,
@@ -475,6 +619,16 @@ fn apply_declaration(declared: &mut DeclaredValues, declaration: &rustium_css::D
                 _ => FlexDirection::Row,
             });
         }
+        ("flex-wrap", Value::Ident(ident)) => {
+            declared.flex_wrap = Some(if ident == "wrap" {
+                FlexWrap::Wrap
+            } else {
+                FlexWrap::NoWrap
+            });
+        }
+        ("flex-grow", Value::Number(number)) => declared.flex_grow = Some(number.max(0.0)),
+        ("flex-shrink", Value::Number(number)) => declared.flex_shrink = Some(number.max(0.0)),
+        ("flex-basis", _) => declared.flex_basis = declared_length(&declaration.value),
         ("justify-content", Value::Ident(ident)) => {
             declared.justify_content = Some(match ident.as_str() {
                 "center" => JustifyContent::Center,
@@ -680,26 +834,64 @@ fn parse_grid_columns(text: &str) -> GridColumns {
 
 /// Resolves declared values into a [`ComputedStyle`] by applying
 /// inheritance and initial values.
-fn resolve(declared: DeclaredValues, parent: &ComputedStyle) -> ComputedStyle {
+fn resolve(
+    declared: DeclaredValues,
+    parent: &ComputedStyle,
+    context: ResolveContext,
+) -> ComputedStyle {
+    let font_size = declared.font_size.map_or(parent.font_size, |length| {
+        length.resolve(parent.font_size, INITIAL_FONT_SIZE, parent.font_size)
+    });
+    let resolve_width = |length: Option<Length>| {
+        length.map(|length| length.resolve(font_size, INITIAL_FONT_SIZE, context.containing_width))
+    };
+    let resolve_height = |length: Option<Length>| {
+        length.map(|length| length.resolve(font_size, INITIAL_FONT_SIZE, context.containing_height))
+    };
+    let resolve_sides = |sides: Option<Sides<Length>>| {
+        sides.map(|sides| Spacing {
+            top: sides
+                .top
+                .resolve(font_size, INITIAL_FONT_SIZE, context.containing_width),
+            right: sides
+                .right
+                .resolve(font_size, INITIAL_FONT_SIZE, context.containing_width),
+            bottom: sides
+                .bottom
+                .resolve(font_size, INITIAL_FONT_SIZE, context.containing_width),
+            left: sides
+                .left
+                .resolve(font_size, INITIAL_FONT_SIZE, context.containing_width),
+        })
+    };
     ComputedStyle {
         color: declared.color.unwrap_or(parent.color),
         background_color: declared.background_color.unwrap_or(Color::TRANSPARENT),
-        font_size: declared.font_size.unwrap_or(parent.font_size),
-        margin: declared.margin.unwrap_or_default(),
-        padding: declared.padding.unwrap_or_default(),
+        font_size,
+        margin: resolve_sides(declared.margin).unwrap_or_default(),
+        padding: resolve_sides(declared.padding).unwrap_or_default(),
         display: declared.display.unwrap_or_default(),
         flex_direction: declared.flex_direction.unwrap_or_default(),
+        flex_wrap: declared.flex_wrap.unwrap_or_default(),
+        flex_grow: declared.flex_grow.unwrap_or(0.0),
+        flex_shrink: declared.flex_shrink.unwrap_or(1.0),
+        flex_basis: resolve_width(declared.flex_basis),
         justify_content: declared.justify_content.unwrap_or_default(),
         align_items: declared.align_items.unwrap_or_default(),
         grid_columns: declared.grid_columns.unwrap_or_default(),
-        gap: declared.gap.unwrap_or(0.0),
+        gap: resolve_width(declared.gap).unwrap_or(0.0),
         column_span: declared.column_span.unwrap_or(1),
         row_span: declared.row_span.unwrap_or(1),
-        width: declared.width,
-        height: declared.height,
-        border_width: declared.border_width.unwrap_or(0.0),
+        width: resolve_width(declared.width),
+        height: resolve_height(declared.height),
+        min_width: resolve_width(declared.min_width),
+        max_width: resolve_width(declared.max_width),
+        min_height: resolve_height(declared.min_height),
+        max_height: resolve_height(declared.max_height),
+        border_width: resolve_width(declared.border_width).unwrap_or(0.0),
         border_color: declared.border_color.unwrap_or(Color::TRANSPARENT),
         box_sizing: declared.box_sizing.unwrap_or_default(),
+        overflow: declared.overflow.unwrap_or_default(),
     }
 }
 
@@ -734,6 +926,64 @@ mod tests {
             name: "class".into(),
             value: value.into(),
         }
+    }
+
+    #[test]
+    fn overflow_is_resolved() {
+        let (mut tree, _html, body) = html_with_body_and_children();
+        let box_node = element(&mut tree, body, "div", vec![class("box")]);
+        let sheet = parse_css(".box { overflow: hidden; }");
+        let styles = recalc(&tree, &[sheet]);
+        assert_eq!(styles.get(box_node).overflow, Overflow::Hidden);
+    }
+
+    #[test]
+    fn flex_grow_shrink_basis_and_wrap_are_resolved() {
+        let (mut tree, _html, body) = html_with_body_and_children();
+        let row = element(&mut tree, body, "div", vec![class("row")]);
+        let sheet = parse_css(
+            ".row { display: flex; flex-wrap: wrap; flex-grow: 2; \
+             flex-shrink: 0; flex-basis: 20%; }",
+        );
+        let styles = recalc_with_context(
+            &tree,
+            &[sheet],
+            ResolveContext {
+                containing_width: 200.0,
+                containing_height: 100.0,
+            },
+        );
+        let style = styles.get(row);
+        assert_eq!(style.flex_wrap, FlexWrap::Wrap);
+        assert_eq!(style.flex_grow, 2.0);
+        assert_eq!(style.flex_shrink, 0.0);
+        assert_eq!(style.flex_basis, Some(40.0));
+    }
+
+    #[test]
+    fn relative_lengths_resolve_against_context() {
+        let (mut tree, _html, body) = html_with_body_and_children();
+        let p = element(&mut tree, body, "p", Vec::new());
+        let sheet = parse_css(
+            "p { font-size: 2em; width: 50%; height: 25%; margin: 1em; \
+             padding: 2%; min-width: 30%; max-height: 10%; }",
+        );
+        let styles = recalc_with_context(
+            &tree,
+            &[sheet],
+            ResolveContext {
+                containing_width: 200.0,
+                containing_height: 100.0,
+            },
+        );
+        let style = styles.get(p);
+        assert_eq!(style.font_size, 32.0);
+        assert_eq!(style.width, Some(100.0));
+        assert_eq!(style.height, Some(25.0));
+        assert_eq!(style.margin.left, 32.0);
+        assert_eq!(style.padding.top, 4.0);
+        assert_eq!(style.min_width, Some(60.0));
+        assert_eq!(style.max_height, Some(10.0));
     }
 
     #[test]

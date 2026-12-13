@@ -61,3 +61,6 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0038| DOM collections and mutation APIs                          | Accepted |
 | ADR-0039| Script-visible Event object                                | Accepted |
 | ADR-0040| Inline style bridge                                        | Accepted |
+| ADR-0041| Relative lengths and size bounds                            | Accepted |
+| ADR-0042| Flex grow, shrink, basis and wrap                           | Accepted |
+| ADR-0043| Overflow clipping                                           | Accepted |

@@ -25,6 +25,8 @@ Keep a Changelog; versions follow Semantic Versioning.
   `classList`, static `children`/`NodeList`, `insertBefore`, `remove`,
   a script-visible `Event` object and an inline `style` bridge
   (ADRs 0037–0040).
+- CSS `%`/`em`/`rem` lengths and min/max size bounds, row flex
+  grow/shrink/basis/wrap and overflow clipping (ADRs 0041–0043).
 - No version tag is associated with these changes.
 
 ### Changed
