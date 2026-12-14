@@ -7,11 +7,13 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use rustium_core::Result;
 use rustium_dom::NodeId;
 use rustium_html::ParsedDocument;
 use rustium_layout::{DisplayList, Size};
+use rustium_storage::CookieJar;
 use rustium_webapi::{DomState, ScriptRuntime};
 
 use crate::{DocumentSecurity, ScriptedPage, document_csp, inline_scripts};
@@ -26,6 +28,11 @@ pub struct PageSession {
     template_contents: std::collections::HashMap<rustium_dom::NodeId, rustium_dom::NodeId>,
     script_errors: Vec<String>,
     parse_errors: Vec<String>,
+    /// Subresource loader for navigation sessions (ADR-0054);
+    /// `None` for HTML-string sessions.
+    loader: Option<RefCell<crate::loader::Loader>>,
+    /// Subresource load failures from the latest repaint.
+    load_errors: Vec<String>,
     page: ScriptedPage,
     viewport: Size,
     scroll_offsets: HashMap<NodeId, (f32, f32)>,
@@ -78,31 +85,76 @@ impl PageSession {
         viewport: Size,
         security: DocumentSecurity,
     ) -> Result<Self> {
+        Self::build(html, viewport, security, None)
+    }
+
+    /// Shared constructor. With `loader_base` (final document URL +
+    /// shared cookie jar) the session loads subresources (ADR-0054);
+    /// without it, behavior is the original inline-only semantics.
+    fn build(
+        html: &str,
+        viewport: Size,
+        security: DocumentSecurity,
+        loader_base: Option<(String, Arc<CookieJar>)>,
+    ) -> Result<Self> {
         let parsed = rustium_html::parse_document(html)?;
         let security = security.with_meta_csp(&document_csp(&parsed.tree));
         let state = Rc::new(RefCell::new(DomState::new(parsed.tree.clone())));
         let mut runtime = ScriptRuntime::with_policy(Rc::clone(&state), security.dom_policy())?;
+        let loader = match loader_base {
+            Some((base_url, jar)) => {
+                let loader = crate::loader::Loader::new(
+                    base_url,
+                    security.origin().clone(),
+                    security.csp().clone(),
+                    jar,
+                )
+                .map_err(rustium_core::Error::Io)?;
+                Some(RefCell::new(loader))
+            }
+            None => None,
+        };
+        let mut load_errors = Vec::new();
+        let script_sources = match &loader {
+            Some(cell) => {
+                let (sources, errors) =
+                    crate::loader::collect_scripts(&parsed.tree, &mut cell.borrow_mut());
+                load_errors.extend(errors);
+                sources
+            }
+            None => inline_scripts(&parsed.tree)?,
+        };
         let mut script_errors = Vec::new();
-        for source in inline_scripts(&parsed.tree)? {
-            if let Err(error) = runtime.execute(&source) {
+        for source in &script_sources {
+            if let Err(error) = runtime.execute(source) {
                 script_errors.push(error.to_string());
             }
         }
         let document = state.borrow().tree.document();
         let _ = runtime.dispatch_event(document, "load")?;
         let template_contents = parsed.template_contents.clone();
-        let page = Self::repaint_page(&runtime, &template_contents, viewport)?;
-        Ok(Self {
+        let parse_errors = parsed.parse_errors;
+        let mut session = Self {
             url: None,
             state,
             runtime,
             template_contents,
             script_errors,
-            parse_errors: parsed.parse_errors,
-            page,
+            parse_errors,
+            loader,
+            load_errors,
+            page: ScriptedPage {
+                display_list: DisplayList::default(),
+                png: Vec::new(),
+                parse_errors: Vec::new(),
+                script_errors: Vec::new(),
+                canvas: viewport,
+            },
             viewport,
             scroll_offsets: HashMap::new(),
-        })
+        };
+        session.repaint_with_scroll(viewport)?;
+        Ok(session)
     }
 
     /// Loads `url` over HTTP(S) and builds a live session for the
@@ -122,14 +174,25 @@ impl PageSession {
     ///
     /// # Errors
     /// Returns [`rustium_core::Error`] only for infrastructure
-    /// failures inside session construction — currently a document
-    /// whose inline-script collection hard-fails (external
-    /// `<script src>` until subresource loading lands), or a paint
-    /// failure.
+    /// failures inside session construction (TLS client creation
+    /// for subresources, or a paint failure). Subresource load
+    /// failures are reported in `load_errors`, not here.
     pub fn load_url(url: &str, viewport: Size) -> Result<Self> {
-        match Self::fetch_document(url) {
+        Self::load_url_with_jar(url, viewport, Arc::new(CookieJar::new(None)))
+    }
+
+    /// Like [`Self::load_url`], but subresource requests send and
+    /// store cookies through the shared profile `jar` (ADR-0054).
+    /// An application keeps one jar for its whole profile lifetime
+    /// and passes an `Arc` clone per navigation.
+    ///
+    /// # Errors
+    /// Same infrastructure failures as [`Self::load_url`].
+    pub fn load_url_with_jar(url: &str, viewport: Size, jar: Arc<CookieJar>) -> Result<Self> {
+        match Self::fetch_document(url, &jar) {
             Ok((final_url, security, html)) => {
-                let mut session = Self::new_with_security(&html, viewport, security)?;
+                let mut session =
+                    Self::build(&html, viewport, security, Some((final_url.clone(), jar)))?;
                 session.url = Some(final_url);
                 Ok(session)
             }
@@ -141,24 +204,42 @@ impl PageSession {
     /// the human-readable reason shown on the error page.
     fn fetch_document(
         url: &str,
+        jar: &CookieJar,
     ) -> std::result::Result<(String, DocumentSecurity, String), String> {
         let origin = rustium_security::Origin::parse(url).map_err(|error| error.to_string())?;
         // Navigation fetch: the top-level document and its redirects
         // (including cross-origin http→https upgrades) must load, so
-        // third-party blocking is off here; per-resource PEPs are
-        // applied by later milestones (ADR-0053 decision 2).
+        // third-party blocking is off here (ADR-0053 decision 2).
+        // Subresource fetches later use the strict loader policy.
         let policy = rustium_security::FetchPolicy::new(Some(origin.clone()), false);
         let fetcher = rustium_network::Fetcher::new(policy).map_err(|error| error.to_string())?;
+        let mut headers = Vec::new();
+        let cookies = jar
+            .cookies_for(&origin, false)
+            .map_err(|error| error.to_string())?;
+        if !cookies.is_empty() {
+            let value = cookies
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            headers.push(("Cookie".to_owned(), value));
+        }
+        let request = rustium_network::Request {
+            url: url.to_owned(),
+            method: "GET".to_owned(),
+            headers,
+        };
         let response = fetcher
-            .fetch_with_redirects(
-                &rustium_network::Request::get(url),
-                rustium_network::RedirectPolicy::default(),
-            )
+            .fetch_with_redirects(&request, rustium_network::RedirectPolicy::default())
+            .map_err(|error| error.to_string())?;
+        jar.store_response(&response, std::time::SystemTime::now())
             .map_err(|error| error.to_string())?;
         let final_origin = rustium_security::Origin::parse(&response.url).unwrap_or(origin);
         let security = DocumentSecurity::local_file()
             .with_origin(final_origin)
-            .with_response_headers(&response.headers);
+            .with_response_headers(&response.headers)
+            .with_block_third_party(true);
         let html = String::from_utf8_lossy(&response.body).into_owned();
         Ok((response.url, security, html))
     }
@@ -175,9 +256,16 @@ impl PageSession {
             Ok(origin) => DocumentSecurity::local_file().with_origin(origin),
             Err(_) => DocumentSecurity::local_file(),
         };
-        let mut session = Self::new_with_security(&html, viewport, security)?;
+        let mut session = Self::build(&html, viewport, security, None)?;
         session.url = Some(url.to_owned());
         Ok(session)
+    }
+
+    /// Subresource load failures observed by this session
+    /// (deduplicated across repaints; ADR-0054).
+    #[must_use]
+    pub fn load_errors(&self) -> &[String] {
+        &self.load_errors
     }
 
     /// The final URL this session loaded (`None` for documents built
@@ -225,18 +313,20 @@ impl PageSession {
         &self.page
     }
 
-    fn repaint_page(
-        runtime: &ScriptRuntime,
-        template_contents: &std::collections::HashMap<rustium_dom::NodeId, rustium_dom::NodeId>,
-        viewport: Size,
-    ) -> Result<ScriptedPage> {
-        let tree = runtime.tree();
+    fn repaint_page(&mut self, viewport: Size) -> Result<ScriptedPage> {
+        let tree = self.runtime.tree();
         let parsed_after = ParsedDocument {
             tree: tree.clone(),
             parse_errors: Vec::new(),
-            template_contents: template_contents.clone(),
+            template_contents: self.template_contents.clone(),
         };
-        let stylesheets = rustium_html::stylesheets_from_document(&parsed_after);
+        let (stylesheets, mut load_errors) = match &self.loader {
+            Some(cell) => crate::loader::collect_stylesheets(&tree, &mut cell.borrow_mut()),
+            None => (
+                rustium_html::stylesheets_from_document(&parsed_after),
+                Vec::new(),
+            ),
+        };
         let style_tree = rustium_style::recalc_with_context(
             &tree,
             &stylesheets,
@@ -245,7 +335,38 @@ impl PageSession {
                 containing_height: viewport.height,
             },
         );
-        let display_list = rustium_layout::layout(&tree, &style_tree, viewport);
+        let mut image_errors = Vec::new();
+        let display_list = match &self.loader {
+            Some(cell) => {
+                let resolver = crate::loader::LoaderImageResolver::new(cell);
+                rustium_layout::layout_with_images(
+                    &tree,
+                    &style_tree,
+                    viewport,
+                    &resolver,
+                    &mut image_errors,
+                )
+            }
+            None => rustium_layout::layout_with_images(
+                &tree,
+                &style_tree,
+                viewport,
+                &(),
+                &mut image_errors,
+            ),
+        };
+        load_errors.extend(
+            image_errors
+                .iter()
+                .map(|error| format!("image {}: {}", error.src, error.reason)),
+        );
+        // Session-lifetime diagnostics, deduplicated: a failed
+        // subresource is retried on repaint and must not spam.
+        for error in load_errors {
+            if !self.load_errors.contains(&error) {
+                self.load_errors.push(error);
+            }
+        }
         let raster = rustium_renderer::Raster::try_paint(&display_list, viewport)?;
         let png = raster.encode_png()?;
         #[allow(clippy::cast_precision_loss)]
@@ -273,7 +394,7 @@ impl PageSession {
     }
 
     fn repaint_with_scroll(&mut self, viewport: Size) -> Result<()> {
-        self.page = Self::repaint_page(&self.runtime, &self.template_contents, viewport)?;
+        self.page = self.repaint_page(viewport)?;
         for (node, (x, y)) in self.scroll_offsets.clone() {
             self.page.display_list.set_scroll_offset(node, x, y);
         }

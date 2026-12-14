@@ -13,8 +13,10 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use rustium_layout::{DisplayItem, Size};
+use rustium_layout::{Color, DisplayItem, Size};
 use rustium_shell::PageSession;
+use rustium_storage::CookieJar;
+use std::sync::Arc;
 
 const VIEWPORT: Size = Size {
     width: 320.0,
@@ -23,6 +25,34 @@ const VIEWPORT: Size = Size {
 
 const SCRIPTED_BODY: &str = "<!DOCTYPE html><html><body><p id=\"s\">initial</p>\
     <script>document.getElementById('s').textContent = 'loaded';</script></body></html>";
+
+const STYLED_BODY: &str = "<!DOCTYPE html><html><head>\
+    <link rel=\"stylesheet\" href=\"style.css\"></head>\
+    <body><p>styled text</p></body></html>";
+
+const EXTERNAL_SCRIPT_BODY: &str = "<!DOCTYPE html><html><head>\
+    <script src=\"app.js\"></script></head>\
+    <body><p id=\"s\">initial</p></body></html>";
+
+/// A 1x1 red PNG generated through the engine's own encoder.
+fn red_dot_png() -> Vec<u8> {
+    let mut raster = rustium_renderer::Raster::new(1, 1);
+    raster.fill_rect(
+        rustium_layout::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0,
+        },
+        Color {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        },
+    );
+    raster.encode_png().expect("png encode")
+}
 
 /// Loopback server with path routing:
 /// `/old` 302→`/new`, `/new` scripted body, `/csp` scripted body with
@@ -35,9 +65,12 @@ struct Router {
 }
 
 impl Router {
+    // Route table and accept loop in one function: test scaffolding.
+    #[allow(clippy::too_many_lines)]
     fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("loopback bind");
         let port = listener.local_addr().expect("local addr").port();
+        let png = red_dot_png();
         let worker = thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -50,40 +83,129 @@ impl Router {
                 loop {
                     match listener.accept().await {
                         Ok((stream, _)) => {
-                            let service = service_fn(|req: Request<Incoming>| async move {
-                                let (status, headers, body): (StatusCode, Vec<(&str, &str)>, &str) =
-                                    match req.uri().path() {
+                            let png = png.clone();
+                            let service = service_fn(move |req: Request<Incoming>| {
+                                let png = png.clone();
+                                async move {
+                                    let cookie = req
+                                        .headers()
+                                        .get("cookie")
+                                        .and_then(|value| value.to_str().ok())
+                                        .unwrap_or_default()
+                                        .to_owned();
+                                    let (status, headers, body): (
+                                        StatusCode,
+                                        Vec<(String, String)>,
+                                        Bytes,
+                                    ) = match req.uri().path() {
                                         "/old" => (
                                             StatusCode::FOUND,
-                                            vec![("location", "/new")],
-                                            "",
+                                            vec![("location".into(), "/new".into())],
+                                            Bytes::new(),
                                         ),
                                         "/csp" => (
                                             StatusCode::OK,
                                             vec![(
-                                                "content-security-policy",
-                                                "script-src 'none'",
+                                                "content-security-policy".into(),
+                                                "script-src 'none'".into(),
                                             )],
-                                            SCRIPTED_BODY,
+                                            Bytes::from_static(SCRIPTED_BODY.as_bytes()),
                                         ),
-                                        "/new" => (StatusCode::OK, vec![], SCRIPTED_BODY),
+                                        "/new" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(SCRIPTED_BODY.as_bytes()),
+                                        ),
+                                        "/styled" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(STYLED_BODY.as_bytes()),
+                                        ),
+                                        "/style.css" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"p { background-color: #ff0000; }".as_ref(),
+                                            ),
+                                        ),
+                                        "/scripted-ext" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                EXTERNAL_SCRIPT_BODY.as_bytes(),
+                                            ),
+                                        ),
+                                        "/csp-ext" => (
+                                            StatusCode::OK,
+                                            vec![(
+                                                "content-security-policy".into(),
+                                                "script-src 'none'".into(),
+                                            )],
+                                            Bytes::from_static(
+                                                EXTERNAL_SCRIPT_BODY.as_bytes(),
+                                            ),
+                                        ),
+                                        "/app.js" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"document.getElementById('s').textContent = 'external loaded';"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/imgpage" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><body><img src=\"dot.png\"></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/dot.png" => {
+                                            (StatusCode::OK, vec![], Bytes::from(png.clone()))
+                                        }
+                                        "/set" => (
+                                            StatusCode::OK,
+                                            vec![(
+                                                "set-cookie".into(),
+                                                "sid=abc123; Path=/".into(),
+                                            )],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><body><p>set</p></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/whoami" => {
+                                            let body = if cookie.contains("sid=abc123") {
+                                                "<!DOCTYPE html><html><body><p>cookie: yes</p></body></html>"
+                                            } else {
+                                                "<!DOCTYPE html><html><body><p>cookie: no</p></body></html>"
+                                            };
+                                            (
+                                                StatusCode::OK,
+                                                vec![],
+                                                Bytes::from_static(body.as_bytes()),
+                                            )
+                                        }
                                         _ => (
                                             StatusCode::NOT_FOUND,
                                             vec![],
-                                            "<!DOCTYPE html><html><body><p>not here</p></body></html>",
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><body><p>not here</p></body></html>"
+                                                    .as_ref(),
+                                            ),
                                         ),
                                     };
-                                let mut builder = Response::builder()
-                                    .status(status)
-                                    .header("content-length", body.len());
-                                for (name, value) in headers {
-                                    builder = builder.header(name, value);
+                                    let len = body.len();
+                                    let mut builder =
+                                        Response::builder().status(status).header("content-length", len);
+                                    for (name, value) in headers {
+                                        builder = builder.header(name, value);
+                                    }
+                                    Ok::<_, Infallible>(
+                                        builder.body(Full::new(body)).expect("valid response"),
+                                    )
                                 }
-                                Ok::<_, Infallible>(
-                                    builder
-                                        .body(Full::new(Bytes::from_static(body.as_bytes())))
-                                        .expect("valid response"),
-                                )
                             });
                             tokio::spawn(async move {
                                 let _ = http1::Builder::new()
@@ -150,6 +272,109 @@ fn navigation_response_csp_blocks_inline_script() {
             .any(|e| e.contains("blocked by CSP")),
         "{:?}",
         session.script_errors()
+    );
+}
+
+#[test]
+fn external_stylesheet_applies_background() {
+    let server = Router::start();
+    let session =
+        PageSession::load_url(&format!("{}/styled", server.base), VIEWPORT).expect("load");
+    assert_eq!(
+        session.load_errors(),
+        Vec::<String>::new(),
+        "{:?}",
+        session.load_errors()
+    );
+    let painted_red = session.display_list().items.iter().any(|item| {
+        matches!(item, DisplayItem::Rect { color, .. }
+            if *color == Color { r: 255, g: 0, b: 0, a: 255 })
+    });
+    assert!(painted_red, "external stylesheet must reach the cascade");
+}
+
+#[test]
+fn external_script_executes_instead_of_aborting_session() {
+    let server = Router::start();
+    let session =
+        PageSession::load_url(&format!("{}/scripted-ext", server.base), VIEWPORT).expect("load");
+    assert_eq!(
+        session.load_errors(),
+        Vec::<String>::new(),
+        "{:?}",
+        session.load_errors()
+    );
+    assert!(
+        session.script_errors().is_empty(),
+        "{:?}",
+        session.script_errors()
+    );
+    assert!(
+        page_texts(&session).iter().any(|t| t == "external loaded"),
+        "{:?}",
+        page_texts(&session)
+    );
+}
+
+#[test]
+fn external_script_blocked_by_response_csp() {
+    let server = Router::start();
+    let session =
+        PageSession::load_url(&format!("{}/csp-ext", server.base), VIEWPORT).expect("load");
+    let texts = page_texts(&session);
+    assert!(texts.iter().any(|t| t == "initial"), "{texts:?}");
+    assert!(!texts.iter().any(|t| t == "external loaded"), "{texts:?}");
+    assert!(
+        session
+            .load_errors()
+            .iter()
+            .any(|e| e.contains("blocked by CSP")),
+        "{:?}",
+        session.load_errors()
+    );
+}
+
+#[test]
+fn network_image_reaches_display_list() {
+    let server = Router::start();
+    let session =
+        PageSession::load_url(&format!("{}/imgpage", server.base), VIEWPORT).expect("load");
+    assert_eq!(
+        session.load_errors(),
+        Vec::<String>::new(),
+        "{:?}",
+        session.load_errors()
+    );
+    assert!(
+        session
+            .display_list()
+            .items
+            .iter()
+            .any(|item| matches!(item, DisplayItem::Image { .. })),
+        "network image must reach the display list through the loader resolver"
+    );
+}
+
+#[test]
+fn cookies_round_trip_through_shared_jar() {
+    let server = Router::start();
+    let jar = Arc::new(CookieJar::new(None));
+    let _set =
+        PageSession::load_url_with_jar(&format!("{}/set", server.base), VIEWPORT, Arc::clone(&jar))
+            .expect("load /set");
+    assert_eq!(jar.len().expect("jar len"), 1);
+    let whoami = PageSession::load_url_with_jar(
+        &format!("{}/whoami", server.base),
+        VIEWPORT,
+        Arc::clone(&jar),
+    )
+    .expect("load /whoami");
+    assert!(
+        page_texts(&whoami)
+            .iter()
+            .any(|t| t.contains("cookie: yes")),
+        "{:?}",
+        page_texts(&whoami)
     );
 }
 

@@ -1,0 +1,325 @@
+//! Subresource loading for navigation sessions (ADR-0054, P7-1).
+//!
+//! A [`Loader`] is created per navigation session from the final
+//! document URL, the document origin and the effective CSP. It
+//! fetches stylesheets, classic scripts and images through
+//! `rustium-network`'s `Fetcher` with the document's fetch policy
+//! (third-party subresources blocked, CSP attached), wires cookies
+//! through the shared profile `CookieJar`, resolves relative
+//! references against the document base, and caches fetched texts
+//! and decoded images by absolute URL for the session's lifetime.
+//!
+//! Failures are loud but per-resource: the collect functions return
+//! human-readable diagnostics alongside whatever did load, and the
+//! session surfaces them via `load_errors`. Nothing here executes
+//! scripts or decides layout — collection returns *sources*; the
+//! session executes and paints.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use rustium_css::Stylesheet;
+use rustium_dom::{Namespace, NodeKind, Tree};
+use rustium_security::{CspDirective, CspPolicy, FetchPolicy, Origin};
+use rustium_storage::CookieJar;
+
+/// Per-session subresource loader (see module docs).
+pub(crate) struct Loader {
+    base_url: String,
+    origin: Origin,
+    csp: CspPolicy,
+    fetcher: rustium_network::Fetcher,
+    jar: Arc<CookieJar>,
+    text_cache: HashMap<String, String>,
+    image_cache: HashMap<String, rustium_image::ImageData>,
+}
+
+impl Loader {
+    /// Builds a loader for one navigation session. The fetcher
+    /// policy anchors at the document origin with third-party
+    /// subresources blocked and the effective CSP attached.
+    ///
+    /// # Errors
+    /// Returns a human-readable reason when the TLS client cannot
+    /// be constructed (native roots unavailable).
+    pub(crate) fn new(
+        base_url: String,
+        origin: Origin,
+        csp: CspPolicy,
+        jar: Arc<CookieJar>,
+    ) -> Result<Self, String> {
+        let policy = FetchPolicy::with_csp(Some(origin.clone()), true, csp.clone());
+        let fetcher = rustium_network::Fetcher::new(policy).map_err(|error| error.to_string())?;
+        Ok(Self {
+            base_url,
+            origin,
+            csp,
+            fetcher,
+            jar,
+            text_cache: HashMap::new(),
+            image_cache: HashMap::new(),
+        })
+    }
+
+    /// Resolves `reference` against the document base URL. Only
+    /// absolute http(s) results are fetchable; everything else
+    /// (other schemes, malformed references) returns `None`.
+    pub(crate) fn resolve(&self, reference: &str) -> Option<String> {
+        let reference = reference.trim();
+        if reference.is_empty() {
+            return None;
+        }
+        let base = url::Url::parse(&self.base_url).ok()?;
+        let joined = base.join(reference).ok()?;
+        match joined.scheme() {
+            "http" | "https" => Some(joined.to_string()),
+            _ => None,
+        }
+    }
+
+    /// Whether the effective CSP allows loading `directive` content
+    /// from `absolute_url` (scheme/host sources only; `data:` URLs
+    /// are handled by callers before this check).
+    pub(crate) fn allows(&self, directive: CspDirective, absolute_url: &str) -> bool {
+        Origin::parse(absolute_url)
+            .is_ok_and(|target| self.csp.allows(directive, &self.origin, Some(&target)))
+    }
+
+    /// Fetches one absolute http(s) URL with cookies attached and
+    /// stored. Redirects are followed by the fetcher; non-2xx
+    /// statuses are errors (subresource bodies are not parsed).
+    fn fetch(&mut self, absolute_url: &str) -> Result<rustium_network::Response, String> {
+        let origin = Origin::parse(absolute_url)
+            .map_err(|error| format!("invalid subresource URL {absolute_url:?}: {error}"))?;
+        let mut headers = Vec::new();
+        let cookies = self
+            .jar
+            .cookies_for(&origin, false)
+            .map_err(|error| error.to_string())?;
+        if !cookies.is_empty() {
+            let value = cookies
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            headers.push(("Cookie".to_owned(), value));
+        }
+        let request = rustium_network::Request {
+            url: absolute_url.to_owned(),
+            method: "GET".to_owned(),
+            headers,
+        };
+        let response = self
+            .fetcher
+            .fetch_with_redirects(&request, rustium_network::RedirectPolicy::default())
+            .map_err(|error| error.to_string())?;
+        self.jar
+            .store_response(&response, SystemTime::now())
+            .map_err(|error| error.to_string())?;
+        if !(200..300).contains(&response.status) {
+            return Err(format!("HTTP {} for {absolute_url}", response.status));
+        }
+        Ok(response)
+    }
+
+    /// Fetches (or returns the cached) text body of an absolute URL.
+    pub(crate) fn fetch_text(&mut self, absolute_url: &str) -> Result<String, String> {
+        if let Some(cached) = self.text_cache.get(absolute_url) {
+            return Ok(cached.clone());
+        }
+        let response = self.fetch(absolute_url)?;
+        let text = String::from_utf8_lossy(&response.body).into_owned();
+        self.text_cache
+            .insert(absolute_url.to_owned(), text.clone());
+        Ok(text)
+    }
+
+    /// Fetches (or returns the cached) decoded PNG image.
+    pub(crate) fn fetch_image(
+        &mut self,
+        absolute_url: &str,
+    ) -> Result<rustium_image::ImageData, String> {
+        if let Some(cached) = self.image_cache.get(absolute_url) {
+            return Ok(cached.clone());
+        }
+        let response = self.fetch(absolute_url)?;
+        let image = rustium_image::decode_png(&response.body).map_err(|error| error.to_string())?;
+        self.image_cache
+            .insert(absolute_url.to_owned(), image.clone());
+        Ok(image)
+    }
+}
+
+/// Collects stylesheets in document order: `<style>` text (as
+/// before) interleaved with fetched `<link rel=stylesheet>` sheets
+/// at their cascade positions. Failed sheets are diagnostics, not
+/// fatal. `media` attributes are not filtered (no media queries in
+/// the engine yet — every stylesheet link loads).
+pub(crate) fn collect_stylesheets(
+    tree: &Tree,
+    loader: &mut Loader,
+) -> (Vec<Stylesheet>, Vec<String>) {
+    let mut sheets = Vec::new();
+    let mut errors = Vec::new();
+    for node in tree.descendants(tree.document()) {
+        let Some(element) = tree.element(node) else {
+            continue;
+        };
+        if element.namespace != Namespace::Html {
+            continue;
+        }
+        match element.local_name.as_str() {
+            "style" => {
+                let text: String = tree
+                    .children(node)
+                    .iter()
+                    .filter_map(|&child| tree.text(child))
+                    .collect();
+                sheets.push(rustium_css::parse(&text));
+            }
+            "link" => {
+                let is_stylesheet = tree.attribute(node, "rel").is_some_and(|rel| {
+                    rel.split_whitespace()
+                        .any(|token| token.eq_ignore_ascii_case("stylesheet"))
+                });
+                if !is_stylesheet {
+                    continue;
+                }
+                let Some(href) = tree.attribute(node, "href") else {
+                    continue;
+                };
+                match loader.resolve(href) {
+                    None => errors.push(format!(
+                        "stylesheet {href:?} cannot be resolved against {}",
+                        loader.base_url
+                    )),
+                    Some(absolute) => match loader.fetch_text(&absolute) {
+                        Ok(css) => sheets.push(rustium_css::parse(&css)),
+                        Err(reason) => {
+                            errors.push(format!("stylesheet {absolute} failed to load: {reason}"));
+                        }
+                    },
+                }
+            }
+            _ => {}
+        }
+    }
+    (sheets, errors)
+}
+
+/// Collects classic script sources in document order: inline text
+/// and fetched `<script src>` bodies interleaved. External scripts
+/// are checked against `script-src` before fetching; blocked or
+/// failed scripts are diagnostics and are skipped (unlike the
+/// no-loader path, where any `src=` aborts the session).
+pub(crate) fn collect_scripts(tree: &Tree, loader: &mut Loader) -> (Vec<String>, Vec<String>) {
+    let mut sources = Vec::new();
+    let mut errors = Vec::new();
+    for node in tree.descendants(tree.document()) {
+        let Some(element) = tree.element(node) else {
+            continue;
+        };
+        if element.namespace != Namespace::Html || element.local_name != "script" {
+            continue;
+        }
+        if !is_javascript_type(tree.attribute(node, "type")) {
+            errors.push(format!(
+                "script type {:?} is not executed by this engine",
+                tree.attribute(node, "type").unwrap_or_default()
+            ));
+            continue;
+        }
+        if let Some(src) = tree.attribute(node, "src") {
+            match loader.resolve(src) {
+                None => errors.push(format!(
+                    "script {src:?} cannot be resolved against {}",
+                    loader.base_url
+                )),
+                Some(absolute) => {
+                    if !loader.allows(CspDirective::Script, &absolute) {
+                        errors.push(format!("script {absolute} blocked by CSP"));
+                        continue;
+                    }
+                    match loader.fetch_text(&absolute) {
+                        Ok(text) => sources.push(text),
+                        Err(reason) => {
+                            errors.push(format!("script {absolute} failed to load: {reason}"));
+                        }
+                    }
+                }
+            }
+        } else {
+            let text: String = tree
+                .children(node)
+                .iter()
+                .filter_map(|&child| match tree.kind(child) {
+                    NodeKind::Text(value) => Some(value.as_str()),
+                    _ => None,
+                })
+                .collect();
+            sources.push(text);
+        }
+    }
+    (sources, errors)
+}
+
+fn is_javascript_type(raw: Option<&str>) -> bool {
+    match raw {
+        None => true,
+        Some(value) => {
+            let mime = value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            matches!(
+                mime.as_str(),
+                "" | "text/javascript"
+                    | "application/javascript"
+                    | "text/ecmascript"
+                    | "application/ecmascript"
+                    | "module"
+            )
+        }
+    }
+}
+
+/// Layout-facing image resolver backed by a navigation session's
+/// [`Loader`]: `data:` URLs decode locally, http(s) URLs resolve
+/// against the document base, pass the `img-src` check, and fetch
+/// through the loader (cookies + cache included).
+pub(crate) struct LoaderImageResolver<'a> {
+    loader: &'a std::cell::RefCell<Loader>,
+}
+
+impl<'a> LoaderImageResolver<'a> {
+    pub(crate) fn new(loader: &'a std::cell::RefCell<Loader>) -> Self {
+        Self { loader }
+    }
+}
+
+impl rustium_layout::ImageResolver for LoaderImageResolver<'_> {
+    fn resolve(&self, src: &str) -> std::result::Result<rustium_image::ImageData, String> {
+        let mut loader = self.loader.borrow_mut();
+        if let Some(payload) = src.strip_prefix("data:image/png;base64,") {
+            if !loader.csp.allows(CspDirective::Image, &loader.origin, None) {
+                return Err("blocked by CSP: image".to_owned());
+            }
+            let bytes = crate::decode_base64(payload)
+                .map_err(|error| format!("invalid base64 data URL: {error}"))?;
+            return rustium_image::decode_png(&bytes).map_err(|error| error.to_string());
+        }
+        let absolute = loader.resolve(src).ok_or_else(|| {
+            format!(
+                "image {src:?} cannot be resolved against {}",
+                loader.base_url
+            )
+        })?;
+        if !loader.allows(CspDirective::Image, &absolute) {
+            return Err(format!("blocked by CSP: image {absolute}"));
+        }
+        loader.fetch_image(&absolute)
+    }
+}

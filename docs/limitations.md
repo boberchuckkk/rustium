@@ -33,10 +33,13 @@ or is absent; nothing below is presented as working.
   software raster for tested display lists; DPR is treated as 1.
 - Navigation: `PageSession::load_url` fetches http(s) documents
   with redirects and response-header CSP (ADR-0053, P7-0); bodies
-  decode as UTF-8 lossy (no charset handling). Subresources do not
-  load yet: external `<script src>` still fails session
-  construction, `<link>` stylesheets are ignored, and network
-  images are not fetched (next milestone).
+  decode as UTF-8 lossy (no charset handling). Subresources load
+  in navigation sessions (ADR-0054): external stylesheets, classic
+  scripts and PNG images fetch with CSP checks and cookies;
+  failures are per-resource `load_errors`. Still absent: `<base
+  href>`, stylesheet `media` filtering, CSS `@import`, module
+  scripts, non-PNG images. HTML-string sessions still do not load
+  subresources (external `<script src>` is a hard error there).
 - Images: PNG only, local/base64 data sources; no `srcset` or
   animation. Inline `<svg>` is a separate minimal subset (below),
   not an `<img>` format.

@@ -18,6 +18,7 @@
 //! (parse → stylesheets → style recalc → layout → paint) for a static
 //! document. Incremental updates and scripting come later.
 
+pub(crate) mod loader;
 pub mod security;
 pub mod session;
 
@@ -222,7 +223,7 @@ impl rustium_layout::ImageResolver for LocalImageResolver {
     }
 }
 
-fn decode_base64(input: &str) -> std::result::Result<Vec<u8>, String> {
+pub(crate) fn decode_base64(input: &str) -> std::result::Result<Vec<u8>, String> {
     fn value(byte: u8) -> Option<u8> {
         match byte {
             b'A'..=b'Z' => Some(byte - b'A'),

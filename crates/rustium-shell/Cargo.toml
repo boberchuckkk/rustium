@@ -17,7 +17,9 @@ rustium-network = { workspace = true }
 rustium-renderer = { workspace = true }
 rustium-style = { workspace = true }
 rustium-security = { workspace = true }
+rustium-storage = { workspace = true }
 rustium-webapi = { workspace = true }
+url = { workspace = true }
 
 [lints]
 workspace = true

@@ -74,3 +74,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0051| SVG rendering strategy and the `rustium-svg` spike scope     | Accepted |
 | ADR-0052| SVG spike outcome — owned subset via `DisplayItem::Vector`     | Accepted |
 | ADR-0053| Shell URL loading path (P7-0 navigation glue)                  | Accepted |
+| ADR-0054| Automatic subresource loading in navigation sessions (P7-1)    | Accepted |
