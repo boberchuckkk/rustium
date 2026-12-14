@@ -24,6 +24,7 @@ rustium-renderer = { workspace = true }
 rustium-security = { workspace = true }
 rustium-style = { workspace = true }
 rustium-shell = { workspace = true }
+rustium-storage = { workspace = true }
 # The live-window command (ADR-0010): the platform host behind the
 # `WindowHost` trait (winit feature) plus the winit event loop.
 rustium-platform = { workspace = true, features = ["winit"] }

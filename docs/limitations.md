@@ -30,7 +30,15 @@ or is absent; nothing below is presented as working.
 ## Rendering
 
 - GPU compositor requires a wgpu adapter and is byte-identical to the
-  software raster for tested display lists; DPR is treated as 1.
+  software raster for tested display lists; DPR is treated as 1
+  (layout and input both use physical pixels, so Windows scaling
+  above 100% lays out at physical resolution — apparent size
+  differs, coordinates stay consistent).
+- The diagnostic window (`window` command) has keyboard-first
+  chrome (ADR-0055): address entry via Ctrl+L shown in the title,
+  no drawn widgets or tabs; back/forward reload the URL (no
+  back-forward cache); without a GPU adapter the window exits
+  instead of falling back.
 - Navigation: `PageSession::load_url` fetches http(s) documents
   with redirects and response-header CSP (ADR-0053, P7-0); bodies
   decode as UTF-8 lossy (no charset handling). Subresources load

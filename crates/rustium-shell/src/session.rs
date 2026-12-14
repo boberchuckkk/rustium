@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use rustium_core::Result;
-use rustium_dom::NodeId;
+use rustium_dom::{NodeId, Tree};
 use rustium_html::ParsedDocument;
 use rustium_layout::{DisplayList, Size};
 use rustium_storage::CookieJar;
@@ -36,6 +36,10 @@ pub struct PageSession {
     page: ScriptedPage,
     viewport: Size,
     scroll_offsets: HashMap<NodeId, (f32, f32)>,
+    /// Keyboard focus set by the last host click (ADR-0055).
+    focus: Option<NodeId>,
+    /// Document-level scroll offset in CSS pixels (ADR-0055).
+    doc_scroll_y: f32,
 }
 
 impl std::fmt::Debug for PageSession {
@@ -44,6 +48,76 @@ impl std::fmt::Debug for PageSession {
             .field("url", &self.url)
             .field("script_errors", &self.script_errors.len())
             .finish_non_exhaustive()
+    }
+}
+
+/// Whether `node` is a text-editable element for keyboard input
+/// (ADR-0055): `<textarea>`, or `<input>` with a missing/text-like
+/// `type`.
+fn is_editable(tree: &Tree, node: NodeId) -> bool {
+    let Some(element) = tree.element(node) else {
+        return false;
+    };
+    match element.local_name.as_str() {
+        "textarea" => true,
+        "input" => {
+            let input_type = tree
+                .attribute(node, "type")
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase();
+            matches!(
+                input_type.as_str(),
+                "" | "text" | "search" | "url" | "email" | "password" | "tel" | "number"
+            )
+        }
+        _ => false,
+    }
+}
+
+/// Applies the default key edit to an editable element's `value`
+/// attribute (textarea content/editing share the attribute in this
+/// milestone). Returns whether the value changed.
+fn apply_edit(tree: &mut Tree, node: NodeId, key: &str) -> bool {
+    let current = tree.attribute(node, "value").unwrap_or_default().to_owned();
+    let is_textarea = tree
+        .element(node)
+        .is_some_and(|element| element.local_name == "textarea");
+    let next = match key {
+        "Backspace" => {
+            let mut chars = current.chars();
+            match chars.next_back() {
+                Some(_) => chars.as_str().to_owned(),
+                None => return false,
+            }
+        }
+        "Enter" if is_textarea => format!("{current}\n"),
+        _ if key.chars().count() == 1 => format!("{current}{key}"),
+        _ => return false,
+    };
+    if next == current {
+        return false;
+    }
+    set_value_attribute(tree, node, &next);
+    true
+}
+
+fn set_value_attribute(tree: &mut Tree, node: NodeId, value: &str) {
+    if let Some(element) = tree.element_mut(node) {
+        if let Some(attribute) = element
+            .attributes
+            .iter_mut()
+            .find(|attribute| attribute.name == "value")
+        {
+            attribute.value.clear();
+            attribute.value.push_str(value);
+        } else {
+            element.attributes.push(rustium_dom::Attribute {
+                prefix: None,
+                name: "value".to_owned(),
+                value: value.to_owned(),
+            });
+        }
     }
 }
 
@@ -152,6 +226,8 @@ impl PageSession {
             },
             viewport,
             scroll_offsets: HashMap::new(),
+            focus: None,
+            doc_scroll_y: 0.0,
         };
         session.repaint_with_scroll(viewport)?;
         Ok(session)
@@ -282,6 +358,18 @@ impl PageSession {
         &self.state
     }
 
+    /// Current virtual-clock time in milliseconds (ADR-0055).
+    #[must_use]
+    pub fn virtual_now(&self) -> u64 {
+        self.runtime.virtual_now()
+    }
+
+    /// Earliest pending timer deadline on the virtual clock.
+    #[must_use]
+    pub fn next_timer_deadline(&self) -> Option<u64> {
+        self.runtime.next_timer_deadline()
+    }
+
     /// Returns the current script errors (from page load).
     #[must_use]
     pub fn script_errors(&self) -> &[String] {
@@ -398,7 +486,38 @@ impl PageSession {
         for (node, (x, y)) in self.scroll_offsets.clone() {
             self.page.display_list.set_scroll_offset(node, x, y);
         }
+        let max_offset = (self.page.display_list.size.height - viewport.height).max(0.0);
+        self.doc_scroll_y = self.doc_scroll_y.clamp(0.0, max_offset);
+        if self.doc_scroll_y != 0.0 {
+            self.page
+                .display_list
+                .translate_all(0.0, -self.doc_scroll_y);
+        }
         Ok(())
+    }
+
+    /// Scrolls the document itself by `delta_y` CSS pixels,
+    /// clamped to the content height (ADR-0055). Element scroll
+    /// containers keep their own offsets and compose with this.
+    /// Returns whether anything moved.
+    ///
+    /// # Errors
+    /// Returns [`rustium_core::Error`] if repainting fails.
+    pub fn scroll_document(&mut self, delta_y: f32, viewport: Size) -> Result<bool> {
+        let max_offset = (self.page.display_list.size.height - viewport.height).max(0.0);
+        let next = (self.doc_scroll_y + delta_y).clamp(0.0, max_offset);
+        if (next - self.doc_scroll_y).abs() < f32::EPSILON {
+            return Ok(false);
+        }
+        self.doc_scroll_y = next;
+        self.repaint_with_scroll(viewport)?;
+        Ok(true)
+    }
+
+    /// Current document scroll offset in CSS pixels.
+    #[must_use]
+    pub fn document_scroll(&self) -> f32 {
+        self.doc_scroll_y
     }
 
     /// Scrolls the innermost scroll container under `(x, y)` by a
@@ -428,7 +547,9 @@ impl PageSession {
             })
             .map(|container| container.node);
         let Some(node) = node else {
-            return Ok(false);
+            // No element container under the point: the wheel
+            // scrolls the document itself (ADR-0055).
+            return self.scroll_document(delta_y, viewport);
         };
         if !self.page.display_list.scroll_by(node, delta_x, delta_y) {
             return Ok(false);
@@ -455,9 +576,52 @@ impl PageSession {
         let Some(node) = self.page.display_list.hits.hit(x, y) else {
             return Ok(None);
         };
+        self.focus = Some(node);
         self.runtime.dispatch_event(node, "click")?;
         self.repaint(viewport)?;
         Ok(Some(node))
+    }
+
+    /// Node that keyboard input currently targets (last clicked),
+    /// or the document node when nothing is focused / the focused
+    /// node left the tree.
+    fn focused_target(&self) -> NodeId {
+        let tree = self.state.borrow().tree.clone();
+        match self.focus {
+            Some(node) if tree.element(node).is_some() => node,
+            _ => tree.document(),
+        }
+    }
+
+    /// Whether the focused element accepts text editing
+    /// (`<input>` with a text-like type, or `<textarea>`).
+    #[must_use]
+    pub fn focused_is_editable(&self) -> bool {
+        let target = self.focused_target();
+        is_editable(&self.state.borrow().tree, target)
+    }
+
+    /// Dispatches a key press to the focused element (ADR-0055):
+    /// `keydown` first (a prevented event suppresses editing),
+    /// then the default edit for editable elements (printable
+    /// character append, Backspace, Enter-as-newline in textarea),
+    /// then an `input` event if the value changed. Repaints.
+    /// Returns whether an event was dispatched.
+    ///
+    /// # Errors
+    /// Returns [`rustium_core::Error`] on listener or repaint failure.
+    pub fn key_at(&mut self, key: &str, viewport: Size) -> Result<bool> {
+        let target = self.focused_target();
+        let editable = {
+            let state = self.state.borrow();
+            is_editable(&state.tree, target)
+        };
+        let allowed = self.runtime.dispatch_key_event(target, key)?;
+        if allowed && editable && apply_edit(&mut self.state.borrow_mut().tree, target, key) {
+            self.runtime.dispatch_event(target, "input")?;
+        }
+        self.repaint_with_scroll(viewport)?;
+        Ok(true)
     }
 
     /// Returns the current display list (for the renderer).
@@ -587,6 +751,113 @@ mod tests {
             );
             assert_eq!(session.script_errors(), Vec::<String>::new());
         }
+    }
+
+    fn find_input(session: &PageSession) -> NodeId {
+        let tree = session.state.borrow().tree.clone();
+        tree.descendants(tree.document())
+            .find(|&node| {
+                tree.element(node)
+                    .is_some_and(|element| element.local_name == "input")
+            })
+            .expect("input exists")
+    }
+
+    fn focus_input(session: &mut PageSession, viewport: Size) {
+        let input = find_input(session);
+        let rect = session
+            .page
+            .display_list
+            .hits
+            .rects
+            .iter()
+            .find(|rect| rect.node == input)
+            .copied()
+            .expect("input hit rect");
+        session
+            .click_at(rect.x + 1.0, rect.y + 1.0, viewport)
+            .expect("click");
+    }
+
+    fn input_value(session: &PageSession, input: NodeId) -> String {
+        session
+            .state
+            .borrow()
+            .tree
+            .attribute(input, "value")
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    #[test]
+    fn document_scroll_shifts_and_clamps() {
+        let viewport = Size {
+            width: 300.0,
+            height: 200.0,
+        };
+        let html = "<!DOCTYPE html><html><body>\
+            <div style=\"height: 400px; background-color: #ff0000;\">top</div>\
+            </body></html>";
+        let mut session = PageSession::new(html, viewport).expect("session");
+        let text_y = |s: &PageSession| {
+            s.page
+                .display_list
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    rustium_layout::DisplayItem::Text { y, .. } => Some(*y),
+                    _ => None,
+                })
+                .expect("text item")
+        };
+        let initial_y = text_y(&session);
+        let max_offset = session.page.display_list.size.height - viewport.height;
+        assert!(max_offset > 120.0, "fixture must overflow the viewport");
+        assert!(session.scroll_document(120.0, viewport).expect("scroll"));
+        assert_eq!(session.document_scroll(), 120.0);
+        assert!((text_y(&session) - (initial_y - 120.0)).abs() < 0.001);
+        // Clamps at content height - viewport height.
+        assert!(session.scroll_document(1000.0, viewport).expect("scroll"));
+        assert_eq!(session.document_scroll(), max_offset);
+        assert!(!session.scroll_document(10.0, viewport).expect("scroll"));
+    }
+
+    #[test]
+    fn key_at_edits_input_value() {
+        let viewport = Size {
+            width: 300.0,
+            height: 200.0,
+        };
+        let html = "<!DOCTYPE html><html><body>\
+            <input id=\"f\" value=\"hi\" \
+            style=\"width: 100px; height: 20px; background-color: #ff0000;\">\
+            </body></html>";
+        let mut session = PageSession::new(html, viewport).expect("session");
+        let input = find_input(&session);
+        focus_input(&mut session, viewport);
+        assert!(session.focused_is_editable());
+        session.key_at("!", viewport).expect("key");
+        assert_eq!(input_value(&session, input), "hi!");
+        session.key_at("Backspace", viewport).expect("key");
+        assert_eq!(input_value(&session, input), "hi");
+    }
+
+    #[test]
+    fn keydown_prevent_default_blocks_editing() {
+        let viewport = Size {
+            width: 300.0,
+            height: 200.0,
+        };
+        let html = "<!DOCTYPE html><html><body>\
+            <input id=\"f\" value=\"hi\" \
+            style=\"width: 100px; height: 20px; background-color: #ff0000;\">\
+            <script>document.getElementById('f').addEventListener('keydown', \
+            function (e) { e.preventDefault(); });</script></body></html>";
+        let mut session = PageSession::new(html, viewport).expect("session");
+        let input = find_input(&session);
+        focus_input(&mut session, viewport);
+        session.key_at("x", viewport).expect("key");
+        assert_eq!(input_value(&session, input), "hi");
     }
 
     #[test]

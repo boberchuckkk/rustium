@@ -197,6 +197,43 @@ pub struct DisplayList {
 }
 
 impl DisplayList {
+    /// Shifts every painted item, hit rect and scroll-container rect
+    /// by `(dx, dy)` — document scrolling (ADR-0055). `base_items`
+    /// are left untouched: the next `refresh_visible` rebuilds
+    /// `items` from them and the caller reapplies the offset.
+    pub fn translate_all(&mut self, dx: f32, dy: f32) {
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        for item in &mut self.items {
+            match item {
+                DisplayItem::Rect { rect, .. }
+                | DisplayItem::Image { rect, .. }
+                | DisplayItem::Vector { rect, .. } => {
+                    rect.x += dx;
+                    rect.y += dy;
+                }
+                DisplayItem::Text { x, y, .. } => {
+                    *x += dx;
+                    *y += dy;
+                }
+            }
+            if let DisplayItem::Vector { paths, .. } = item {
+                rustium_svg::translate_paths(paths, dx, dy);
+            }
+        }
+        for hit in &mut self.hits.rects {
+            hit.x += dx;
+            hit.y += dy;
+        }
+        for container in &mut self.scroll {
+            container.client.x += dx;
+            container.client.y += dy;
+            container.content.x += dx;
+            container.content.y += dy;
+        }
+    }
+
     /// Rebuilds visible items and hit geometry after a scroll change.
     /// Shared by every rendering backend.
     fn refresh_visible(&mut self) {

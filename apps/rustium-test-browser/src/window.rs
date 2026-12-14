@@ -1,48 +1,75 @@
-//! The `window` command: a live-window diagnostic view driven by the
-//! `winit` event loop (Phase 5, ADR-0010; Phase 9 input, ADR-0027).
+//! The `window` command: a live-window browser surface driven by the
+//! `winit` event loop (ADR-0010/0027/0048; P7-2 chrome, ADR-0055).
 //!
-//! Not a real browser UI: the engine stays UI-free (`rustium-shell` is
-//! the only assembly point; no engine crate depends on a GUI toolkit).
-//! This module plays the role the future browser application would: it
+//! This module plays the role of the future browser application: it
 //! owns the platform event loop, exposes the window to the engine
 //! through `rustium-platform`'s `WindowHost` trait, and drives
-//! `GpuRenderer::present` per frame. Input events go through one
-//! persistent `PageSession` so script listeners are not re-registered.
+//! `GpuRenderer::present` per frame through one persistent
+//! `PageSession` per navigation.
 //!
-//! Documented limitations (ADR-0010/0027/0048): DPR is treated as 1,
-//! mouse-wheel scrolling only moves `overflow: auto|scroll` containers
-//! (the document itself is not a scroll container yet), and images are
-//! not loaded in this path (use the `script` command for image pages).
+//! Chrome is keyboard-first (ADR-0055): there are no drawn widgets.
+//! `Ctrl+L` opens address mode (typed text shows in the window
+//! title, `Enter` navigates, `Esc` cancels), `Ctrl+R`/`F5` reload,
+//! `Alt+←/→` walk history, `Ctrl+Q` quits, arrows/PageUp/PageDown/
+//! Home/End/Space scroll the document when no editable element is
+//! focused. All other keys go to the focused page element.
+//!
+//! Documented limitations: DPR is treated as 1 (layout and mouse
+//! both use physical pixels, so hit-testing stays consistent at
+//! any Windows scale setting); back/forward reload the target URL
+//! (no back-forward cache); timers run on the engine's virtual
+//! clock synced with real elapsed time by `about_to_wait`.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, NamedKey};
 use winit::window::{WindowAttributes, WindowId};
 
 use rustium_layout::Size;
 use rustium_platform::{WindowHost, WinitWindow};
 use rustium_renderer::GpuRenderer;
-use rustium_shell::PageSession;
+use rustium_shell::{NavigationHistory, PageSession};
+use rustium_storage::CookieJar;
 
-/// Runs the live-window command: loads `input`, opens a window of the
-/// requested CSS-pixel size (DPR treated as 1) and presents the painted
-/// page, re-rendering on resize and on clicks.
+/// What the window was opened with: a local file or a URL.
+#[derive(Debug, Clone)]
+enum Source {
+    File(String),
+    Url(String),
+}
+
+/// Runs the live-window command: opens a window of the requested
+/// CSS-pixel size (DPR treated as 1) loading `input` — an http(s)
+/// URL or a local HTML file path — and presents the painted page,
+/// re-rendering on resize, clicks, keys and timer deadlines.
 ///
 /// # Errors
 /// Returns the failure message for display (file I/O, event loop, GPU
 /// initialization).
 pub fn run(input: &str, width: f32, height: f32) -> Result<(), String> {
-    let html = std::fs::read_to_string(input).map_err(|err| format!("reading {input}: {err}"))?;
+    let source = if input.starts_with("http://") || input.starts_with("https://") {
+        Source::Url(input.to_owned())
+    } else {
+        Source::File(input.to_owned())
+    };
     let event_loop = EventLoop::new().map_err(|err| format!("creating the event loop: {err}"))?;
     let mut app = App {
-        input: input.to_string(),
-        html,
+        source,
         requested: Size { width, height },
         window: None,
         renderer: None,
         session: None,
+        jar: Arc::new(CookieJar::new(None)),
+        history: NavigationHistory::new(),
+        chrome: ChromeState::default(),
+        address_buf: String::new(),
         cursor: (0.0, 0.0),
+        last_sync: Instant::now(),
         parse_errors_reported: false,
     };
     event_loop
@@ -50,12 +77,29 @@ pub fn run(input: &str, width: f32, height: f32) -> Result<(), String> {
         .map_err(|err| format!("event loop: {err}"))
 }
 
+/// Keyboard chrome state (address mode + held modifiers).
+#[derive(Debug, Clone, Copy, Default)]
+struct ChromeState {
+    address_mode: bool,
+    ctrl: bool,
+    alt: bool,
+}
+
+/// What the application layer must do for one key press.
+enum KeyAction {
+    None,
+    Exit,
+    Reload,
+    Back,
+    Forward,
+    Navigate(String),
+}
+
 /// The application state driving the winit event loop.
 struct App {
-    /// The loaded document path (window title).
-    input: String,
-    /// The document source (one page session is built from it).
-    html: String,
+    /// What was opened (file path or initial URL); updated on
+    /// navigation to the final URL for reloads.
+    source: Source,
     /// The requested initial CSS-pixel size.
     requested: Size,
     /// The leaked window host (`'static` so the renderer's surface can
@@ -65,8 +109,17 @@ struct App {
     renderer: Option<GpuRenderer<'static>>,
     /// The live page with its persistent script runtime.
     session: Option<PageSession>,
+    /// Profile cookie jar shared by every navigation.
+    jar: Arc<CookieJar>,
+    /// URLs visited, for Alt+←/→ (ADR-0055).
+    history: NavigationHistory,
+    /// Address-entry mode (Ctrl+L): keys edit `address_buf`.
+    chrome: ChromeState,
+    address_buf: String,
     /// Last known cursor position in window coordinates (DPR 1).
     cursor: (f32, f32),
+    /// Last virtual-clock sync instant (timer wakeups).
+    last_sync: Instant,
     /// Parse errors are reported once, not per repaint.
     parse_errors_reported: bool,
 }
@@ -78,42 +131,11 @@ impl App {
         std::process::exit(1);
     }
 
-    /// Builds or repaints the page session at `viewport`.
-    fn rerender(&mut self, viewport: Size) {
-        match self.session.as_mut() {
-            Some(session) => {
-                if let Err(err) = session.repaint(viewport) {
-                    Self::fail(&format!("repainting: {err}"));
-                }
-            }
-            None => match PageSession::new(&self.html, viewport) {
-                Ok(session) => self.session = Some(session),
-                Err(err) => Self::fail(&format!("rendering: {err}")),
-            },
-        }
-        if !self.parse_errors_reported {
-            self.parse_errors_reported = true;
-            let session = self.session.as_ref().expect("session");
-            let errors = session.parse_errors();
-            if !errors.is_empty() {
-                println!(
-                    "{} parse errors reported (recovered per spec):",
-                    errors.len()
-                );
-                for error in errors {
-                    println!("  - {error}");
-                }
-            }
-            for error in session.script_errors() {
-                eprintln!("script error: {error}");
-            }
-        }
-    }
-
-    /// Dispatches a left-button press as a DOM click at the cursor,
-    /// then repaints. Hit testing is host-side (ADR-0018).
-    fn click(&mut self) {
-        let viewport = match self.window {
+    /// Current drawable size in CSS pixels (physical == CSS: DPR 1,
+    /// see module docs), falling back to the requested size before
+    /// the window exists.
+    fn current_viewport(&self) -> Size {
+        match self.window {
             Some(window) => {
                 let (width, height) = window.inner_size();
                 #[allow(clippy::cast_precision_loss)]
@@ -122,17 +144,247 @@ impl App {
                     height: height as f32,
                 }
             }
-            None => return,
+            None => self.requested,
+        }
+    }
+
+    /// Window title: address buffer in address mode, else the
+    /// current page URL (or opening input).
+    fn update_title(&self) {
+        let Some(window) = self.window else {
+            return;
         };
+        let title = if self.chrome.address_mode {
+            format!("Rustium — {}_", self.address_buf)
+        } else {
+            let label = self
+                .session
+                .as_ref()
+                .and_then(|session| session.url())
+                .map_or_else(
+                    || match &self.source {
+                        Source::File(path) => path.clone(),
+                        Source::Url(url) => url.clone(),
+                    },
+                    str::to_owned,
+                );
+            format!("Rustium — {label}")
+        };
+        window.window().set_title(&title);
+    }
+
+    fn report_errors_once(&mut self) {
+        if self.parse_errors_reported {
+            return;
+        }
+        self.parse_errors_reported = true;
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let errors = session.parse_errors();
+        if !errors.is_empty() {
+            println!(
+                "{} parse errors reported (recovered per spec):",
+                errors.len()
+            );
+            for error in errors {
+                println!("  - {error}");
+            }
+        }
+        for error in session.script_errors() {
+            eprintln!("script error: {error}");
+        }
+        for error in session.load_errors() {
+            eprintln!("load error: {error}");
+        }
+    }
+
+    /// Loads a local HTML file into a fresh session.
+    fn load_file(&mut self, path: &str) {
+        let html = match std::fs::read_to_string(path) {
+            Ok(html) => html,
+            Err(err) => Self::fail(&format!("reading {path}: {err}")),
+        };
+        let viewport = self.current_viewport();
+        match PageSession::new(&html, viewport) {
+            Ok(session) => {
+                self.session = Some(session);
+                self.source = Source::File(path.to_owned());
+            }
+            Err(err) => Self::fail(&format!("rendering: {err}")),
+        }
+        self.report_errors_once();
+        self.update_title();
+    }
+
+    /// Loads a URL into a fresh navigation session (shared jar).
+    fn load_url(&mut self, url: &str) {
+        let viewport = self.current_viewport();
+        match PageSession::load_url_with_jar(url, viewport, Arc::clone(&self.jar)) {
+            Ok(session) => {
+                if let Some(final_url) = session.url() {
+                    self.history.push(final_url.to_owned());
+                    self.source = Source::Url(final_url.to_owned());
+                }
+                self.session = Some(session);
+            }
+            Err(err) => Self::fail(&format!("loading {url}: {err}")),
+        }
+        self.last_sync = Instant::now();
+        self.report_errors_once();
+        self.update_title();
+    }
+
+    /// (Re)loads whatever the window currently shows.
+    fn reload(&mut self) {
+        match self.source.clone() {
+            Source::File(path) => self.load_file(&path),
+            Source::Url(url) => self.load_url(&url),
+        }
+    }
+
+    fn go_back(&mut self) {
+        if let Some(url) = self.history.back().map(str::to_owned) {
+            self.load_url(&url);
+        }
+    }
+
+    fn go_forward(&mut self) {
+        if let Some(url) = self.history.forward().map(str::to_owned) {
+            self.load_url(&url);
+        }
+    }
+
+    /// Builds or repaints the page session at `viewport`.
+    fn rerender(&mut self, viewport: Size) {
+        if self.session.is_some() {
+            if let Some(session) = self.session.as_mut()
+                && let Err(err) = session.repaint(viewport)
+            {
+                Self::fail(&format!("repainting: {err}"));
+            }
+            return;
+        }
+        match self.source.clone() {
+            Source::File(path) => self.load_file(&path),
+            Source::Url(url) => self.load_url(&url),
+        }
+    }
+
+    /// Dispatches a left-button press as a DOM click at the cursor,
+    /// then repaints. Hit testing is host-side (ADR-0018).
+    fn click(&mut self) {
+        let viewport = self.current_viewport();
         let (x, y) = self.cursor;
         let Some(session) = self.session.as_mut() else {
             return;
         };
+        let navigated_from = session.url().map(str::to_owned);
         match session.click_at(x, y, viewport) {
-            Ok(Some(_node)) => {}
-            Ok(None) => {}
+            Ok(_) => {
+                // Anchor navigation (P7-4) replaces the session
+                // content in place; record it in history.
+                if let Some(now) = session.url().map(str::to_owned)
+                    && Some(now.as_str()) != navigated_from.as_deref()
+                {
+                    self.history.push(now.clone());
+                    self.source = Source::Url(now);
+                    self.update_title();
+                }
+            }
             Err(err) => Self::fail(&format!("click event: {err}")),
         }
+    }
+
+    /// Handles one key press at the application layer. Returns the
+    /// app-level action to perform, if any.
+    fn on_key(&mut self, event: &KeyEvent) -> KeyAction {
+        if self.chrome.address_mode {
+            return self.on_address_key(event);
+        }
+        if self.chrome.ctrl
+            && let Key::Character(text) = &event.logical_key
+        {
+            match text.as_str() {
+                "l" | "L" => {
+                    self.chrome.address_mode = true;
+                    self.address_buf = self
+                        .session
+                        .as_ref()
+                        .and_then(|session| session.url())
+                        .unwrap_or_default()
+                        .to_owned();
+                    self.update_title();
+                    return KeyAction::None;
+                }
+                "r" | "R" => return KeyAction::Reload,
+                "q" | "Q" => return KeyAction::Exit,
+                _ => {}
+            }
+        }
+        if self.chrome.alt {
+            match &event.logical_key {
+                Key::Named(NamedKey::ArrowLeft) => return KeyAction::Back,
+                Key::Named(NamedKey::ArrowRight) => return KeyAction::Forward,
+                _ => {}
+            }
+        }
+        // Scroll keys go to the document unless a text field has
+        // focus (then the page sees the key instead).
+        let editable = self
+            .session
+            .as_ref()
+            .is_some_and(PageSession::focused_is_editable);
+        let viewport = self.current_viewport();
+        if !editable
+            && let Some(delta) = scroll_delta(&event.logical_key, viewport)
+            && let Some(session) = self.session.as_mut()
+        {
+            match session.scroll_document(delta, viewport) {
+                Ok(_) => self.present(),
+                Err(err) => Self::fail(&format!("scrolling: {err}")),
+            }
+            return KeyAction::None;
+        }
+        // Everything else is page input.
+        if let Some(key_name) = key_name(&event.logical_key)
+            && let Some(session) = self.session.as_mut()
+        {
+            match session.key_at(&key_name, viewport) {
+                Ok(_) => self.present(),
+                Err(err) => Self::fail(&format!("key event: {err}")),
+            }
+        }
+        KeyAction::None
+    }
+
+    /// Key handling while the address buffer is being edited.
+    fn on_address_key(&mut self, event: &KeyEvent) -> KeyAction {
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                self.chrome.address_mode = false;
+                self.update_title();
+            }
+            Key::Named(NamedKey::Enter) => {
+                self.chrome.address_mode = false;
+                let taken = std::mem::take(&mut self.address_buf);
+                let target = normalize_address(&taken);
+                self.update_title();
+                if !target.is_empty() {
+                    return KeyAction::Navigate(target);
+                }
+            }
+            Key::Named(NamedKey::Backspace) => {
+                self.address_buf.pop();
+                self.update_title();
+            }
+            Key::Character(text) => {
+                self.address_buf.push_str(text);
+                self.update_title();
+            }
+            _ => {}
+        }
+        KeyAction::None
     }
 
     /// Composites and presents the current display list at the
@@ -141,25 +393,82 @@ impl App {
         let (Some(window), Some(session)) = (self.window, self.session.as_ref()) else {
             return;
         };
-        let Some(renderer) = self.renderer.as_mut() else {
-            return;
-        };
         let (width, height) = window.inner_size();
         #[allow(clippy::cast_precision_loss)]
         let viewport = Size {
             width: width as f32,
             height: height as f32,
         };
-        if let Err(err) = renderer.present(window, session.display_list(), viewport) {
+        if let Err(err) = self
+            .renderer
+            .as_mut()
+            .expect("renderer exists with window")
+            .present(window, session.display_list(), viewport)
+        {
             Self::fail(&format!("presenting: {err}"));
         }
     }
 }
 
+/// Document-scroll delta for a navigation key, if it is one.
+fn scroll_delta(key: &Key, viewport: Size) -> Option<f32> {
+    let page = (viewport.height * 0.9).max(1.0);
+    match key {
+        Key::Named(NamedKey::ArrowDown) => Some(40.0),
+        Key::Named(NamedKey::ArrowUp) => Some(-40.0),
+        Key::Named(NamedKey::PageDown | NamedKey::Space) => Some(page),
+        Key::Named(NamedKey::PageUp) => Some(-page),
+        // Home/End are deltas to the extremes, handled by clamping
+        // in scroll_document with a huge step.
+        Key::Named(NamedKey::Home) => Some(-f32::INFINITY),
+        Key::Named(NamedKey::End) => Some(f32::INFINITY),
+        _ => None,
+    }
+}
+
+/// The `key` string dispatched to the page for one logical key.
+fn key_name(key: &Key) -> Option<String> {
+    match key {
+        Key::Character(text) => Some(text.to_string()),
+        Key::Named(named) => Some(match named {
+            NamedKey::Enter => "Enter".to_owned(),
+            NamedKey::Backspace => "Backspace".to_owned(),
+            NamedKey::Escape => "Escape".to_owned(),
+            NamedKey::Tab => "Tab".to_owned(),
+            NamedKey::ArrowUp => "ArrowUp".to_owned(),
+            NamedKey::ArrowDown => "ArrowDown".to_owned(),
+            NamedKey::ArrowLeft => "ArrowLeft".to_owned(),
+            NamedKey::ArrowRight => "ArrowRight".to_owned(),
+            NamedKey::PageUp => "PageUp".to_owned(),
+            NamedKey::PageDown => "PageDown".to_owned(),
+            NamedKey::Home => "Home".to_owned(),
+            NamedKey::End => "End".to_owned(),
+            NamedKey::Space => " ".to_owned(),
+            NamedKey::Delete => "Delete".to_owned(),
+            _ => return None,
+        }),
+        _ => None,
+    }
+}
+
+/// Bare hosts typed into the address buffer get `https://`.
+fn normalize_address(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_owned()
+    } else {
+        format!("https://{trimmed}")
+    }
+}
+
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        let title = match &self.source {
+            Source::File(path) => format!("Rustium — {path}"),
+            Source::Url(url) => format!("Rustium — {url}"),
+        };
         let attributes = WindowAttributes::default()
-            .with_title(format!("Rustium — {}", self.input))
+            .with_title(title)
             .with_inner_size(LogicalSize::new(
                 self.requested.width,
                 self.requested.height,
@@ -177,7 +486,9 @@ impl ApplicationHandler for App {
         self.window = Some(host);
         self.rerender(self.requested);
         self.present();
-        event_loop.set_control_flow(ControlFlow::Wait);
+        event_loop.set_control_flow(ControlFlow::WaitUntil(
+            Instant::now() + Duration::from_millis(16),
+        ));
     }
 
     fn window_event(
@@ -189,6 +500,35 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                let state = modifiers.state();
+                self.chrome.ctrl = state.control_key();
+                self.chrome.alt = state.alt_key();
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state == ElementState::Pressed {
+                    match self.on_key(&event) {
+                        KeyAction::Exit => event_loop.exit(),
+                        KeyAction::Reload => {
+                            self.reload();
+                            self.present();
+                        }
+                        KeyAction::Back => {
+                            self.go_back();
+                            self.present();
+                        }
+                        KeyAction::Forward => {
+                            self.go_forward();
+                            self.present();
+                        }
+                        KeyAction::Navigate(url) => {
+                            self.load_url(&url);
+                            self.present();
+                        }
+                        KeyAction::None => {}
+                    }
+                }
             }
             WindowEvent::Resized(size) => {
                 if size.width > 0 && size.height > 0 {
@@ -224,13 +564,14 @@ impl ApplicationHandler for App {
                         (x, y)
                     }
                 };
+                let viewport = self.current_viewport();
                 if let Some(session) = self.session.as_mut() {
                     match session.scroll_at(
                         self.cursor.0,
                         self.cursor.1,
                         delta_x,
                         delta_y,
-                        self.requested,
+                        viewport,
                     ) {
                         Ok(true) => self.present(),
                         Ok(false) => {}
@@ -242,6 +583,38 @@ impl ApplicationHandler for App {
                 self.present();
             }
             _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Sync the virtual clock with real elapsed time; wake at
+        // the next timer deadline instead of busy-polling.
+        let now = Instant::now();
+        let delta_ms =
+            u64::try_from(now.duration_since(self.last_sync).as_millis()).unwrap_or(u64::MAX);
+        self.last_sync = now;
+        let mut fired = 0usize;
+        if let Some(session) = self.session.as_mut()
+            && delta_ms > 0
+        {
+            match session.advance_time(delta_ms) {
+                Ok(count) => fired = count,
+                Err(err) => Self::fail(&format!("advancing timers: {err}")),
+            }
+        }
+        if fired > 0 {
+            self.present();
+        }
+        let wake_in = self.session.as_ref().and_then(|session| {
+            session
+                .next_timer_deadline()
+                .map(|due| due.saturating_sub(session.virtual_now()))
+        });
+        match wake_in {
+            Some(ms) => event_loop.set_control_flow(ControlFlow::WaitUntil(
+                now + Duration::from_millis(ms.max(1)),
+            )),
+            None => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
 }

@@ -18,9 +18,12 @@
 //! (parse → stylesheets → style recalc → layout → paint) for a static
 //! document. Incremental updates and scripting come later.
 
+pub mod history;
 pub(crate) mod loader;
 pub mod security;
 pub mod session;
+
+pub use history::NavigationHistory;
 
 use rustium_core::Result;
 use rustium_dom::{NodeKind, Tree};

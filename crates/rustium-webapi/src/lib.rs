@@ -424,6 +424,9 @@ struct EventInstance {
     current_target: Option<NodeId>,
     bubbles: bool,
     cancelable: bool,
+    /// Keyboard key for `keydown` events (ADR-0055); `None` reads
+    /// back as `""` through the `key` property.
+    key: Option<String>,
     flags: EventFlags,
 }
 
@@ -439,6 +442,7 @@ const EVENT_PROPERTIES: &[&str] = &[
     "bubbles",
     "cancelable",
     "defaultPrevented",
+    "key",
 ];
 
 /// Bridge for script-visible `Event` objects. Flags changed by a listener
@@ -480,6 +484,7 @@ impl HostBridge for EventBridge {
                 return Err(JsError::new("Event properties are read-only"));
             }
             "type" => Value::String(instance.type_name.clone()),
+            "key" => Value::String(instance.key.clone().unwrap_or_default()),
             "bubbles" => Value::Bool(instance.bubbles),
             "cancelable" => Value::Bool(instance.cancelable),
             "defaultPrevented" => Value::Bool(instance.flags.default_prevented),
@@ -1331,6 +1336,26 @@ impl ScriptRuntime {
         Ok(fired)
     }
 
+    /// Current virtual-clock time in milliseconds (host timing sync,
+    /// ADR-0055).
+    #[must_use]
+    pub fn virtual_now(&self) -> u64 {
+        self.state.borrow().now_ms
+    }
+
+    /// Earliest pending timer deadline on the virtual clock, if
+    /// any. Hosts use this to sleep until the next firing instead
+    /// of busy-polling (ADR-0055).
+    #[must_use]
+    pub fn next_timer_deadline(&self) -> Option<u64> {
+        self.state
+            .borrow()
+            .timers
+            .iter()
+            .map(|timer| timer.due)
+            .min()
+    }
+
     /// Executes a script, pumping queued microtasks afterwards.
     ///
     /// # Errors
@@ -1368,6 +1393,24 @@ impl ScriptRuntime {
     /// # Errors
     /// Returns [`Error::Js`] if a JS listener throws.
     pub fn dispatch_event(&mut self, target: NodeId, type_name: &str) -> Result<bool> {
+        self.dispatch_internal(target, type_name, None)
+    }
+
+    /// Dispatches a `keydown` event carrying `key` (ADR-0055).
+    /// Returns whether the default action is still allowed.
+    ///
+    /// # Errors
+    /// Returns [`Error::Js`] if a JS listener throws.
+    pub fn dispatch_key_event(&mut self, target: NodeId, key: &str) -> Result<bool> {
+        self.dispatch_internal(target, "keydown", Some(key.to_owned()))
+    }
+
+    fn dispatch_internal(
+        &mut self,
+        target: NodeId,
+        type_name: &str,
+        key: Option<String>,
+    ) -> Result<bool> {
         let Self {
             state,
             runtime,
@@ -1392,6 +1435,7 @@ impl ScriptRuntime {
                 current_target: None,
                 bubbles: true,
                 cancelable: true,
+                key,
                 flags: EventFlags::default(),
             },
         );
@@ -1888,6 +1932,22 @@ mod tests {
                  p.click();",
             )
             .expect("listener script");
+    }
+
+    #[test]
+    fn keydown_listener_receives_key_property() {
+        let mut runtime = runtime();
+        runtime
+            .execute(
+                "document.getElementById('target').addEventListener('keydown', \
+                 function (e) { \
+                   if (e.type !== 'keydown') { throw new Error('type'); } \
+                   if (e.key !== 'a') { throw new Error('key:' + e.key); } \
+                 });",
+            )
+            .expect("registration");
+        let target = find_target(&runtime.tree());
+        assert!(runtime.dispatch_key_event(target, "a").expect("dispatch"));
     }
 
     #[test]
