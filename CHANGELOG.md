@@ -27,6 +27,8 @@ Keep a Changelog; versions follow Semantic Versioning.
   (ADRs 0037–0040).
 - CSS `%`/`em`/`rem` lengths and min/max size bounds, row flex
   grow/shrink/basis/wrap and overflow clipping (ADRs 0041–0043).
+- Named grid areas with dense auto-flow and relative positioning
+  groundwork (ADRs 0044–0045); `absolute` is parsed but not implemented.
 - No version tag is associated with these changes.
 
 ### Changed

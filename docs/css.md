@@ -47,10 +47,12 @@ The root element inherits from the initial style, not from nothing:
 | `justify-content` | no | flex-start | computed = used | `flex-start`, `center`, `flex-end`, `space-between` on the main axis; other values fall back to the initial value. No effect in column containers yet (auto height means no free main space). |
 | `align-items` | no | stretch | computed = used | `stretch`, `flex-start`, `center`, `flex-end` on the cross axis; `stretch` stretches item background rectangles only (text stays at its natural position — documented limitation). |
 | `grid-template-columns` | no | 1 column | computed = used | Phase 9 subset (ADR-0016): `repeat(N, 1fr)` and N × `1fr` become N equal columns; any other track syntax falls back to one column. |
-| `grid-column`, `grid-row` | no | span 1 | computed = used | Phase 9 (ADR-0021): `span N` only; spans clamp to the column count. No line numbers, named areas or dense packing. |
+| `grid-column`, `grid-row` | no | span 1 | computed = used | `span N` only; spans clamp to the column count. Named lines remain unsupported (ADR-0044). |
+| `grid-template-areas`, `grid-area`, `grid-auto-flow` | no | none, none, row | computed = used | Rectangular named areas place items; `row dense` backfills earlier holes (ADR-0044). |
 | `width`, `height` | no | auto | computed = used | `px`, `%`, `em`, `rem`; auto fills available width / uses content height. Percentages use the shell-supplied containing block (ADR-0041). |
 | `min-width`, `max-width`, `min-height`, `max-height` | no | none | computed = used | Same unit set; applied as clamps in layout (ADR-0041). |
 | `overflow` | no | visible | computed = used | `visible`, `hidden`, `auto`, `scroll`; non-visible values clip descendants. `auto`/`scroll` do not yet scroll (ADR-0043). |
+| `position`, `top`, `right`, `bottom`, `left` | no | static, 0 | computed = used | `relative` shifts paint without changing flow; `absolute` is parsed but treated as static (ADR-0045). |
 | `border-width`, `border-color` | no | 0 / transparent | computed = used | Phase v0.1.0: uniform px width and one color; affects geometry and paints a border rectangle behind the background. No per-side widths or `border` shorthand. |
 | `box-sizing` | no | content-box | computed = used | `content-box` / `border-box` only; declared width/height interpretation per ADR-0031. |
 | `gap` | no | 0 | computed = used | A single length (two-value syntax uses the first token) with `px`/`%`/`em`/`rem`, applied between flex/grid items. `column-gap`/`row-gap` longhands remain unsupported. |

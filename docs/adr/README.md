@@ -64,3 +64,5 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0041| Relative lengths and size bounds                            | Accepted |
 | ADR-0042| Flex grow, shrink, basis and wrap                           | Accepted |
 | ADR-0043| Overflow clipping                                           | Accepted |
+| ADR-0044| Named grid areas and dense auto-flow                        | Accepted |
+| ADR-0045| Relative positioning groundwork                             | Accepted |

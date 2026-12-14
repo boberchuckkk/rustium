@@ -374,8 +374,12 @@ impl ListBuilder<'_> {
                 Ok(image) => {
                     let margin = style.margin;
                     let border = style.border_width;
-                    let x = parent_x + margin.left + border + style.padding.left;
-                    let y = parent_y + margin.top + border + style.padding.top;
+                    let mut x = parent_x + margin.left + border + style.padding.left;
+                    let mut y = parent_y + margin.top + border + style.padding.top;
+                    if style.position == rustium_style::Position::Relative {
+                        x += style.inset.left - style.inset.right;
+                        y += style.inset.top - style.inset.bottom;
+                    }
                     // Intrinsic sizes are image dimensions, far inside
                     // f32's exact-integer range for any decodable PNG.
                     #[allow(clippy::cast_precision_loss)]
@@ -398,8 +402,12 @@ impl ListBuilder<'_> {
         let padding = style.padding;
         let border = style.border_width;
 
-        let x = parent_x + margin.left;
-        let y = parent_y + margin.top;
+        let mut x = parent_x + margin.left;
+        let mut y = parent_y + margin.top;
+        if style.position == rustium_style::Position::Relative {
+            x += style.inset.left - style.inset.right;
+            y += style.inset.top - style.inset.bottom;
+        }
         let content_x = x + border + padding.left;
         let content_y = y + border + padding.top;
         let available = (avail_width
@@ -527,6 +535,7 @@ impl ListBuilder<'_> {
 
     /// Equal-column grid with automatic row-major placement
     /// (ADR-0016). Row height is the tallest measured item in that row.
+    #[allow(clippy::too_many_lines)]
     fn layout_grid(
         &mut self,
         node: NodeId,
@@ -544,14 +553,25 @@ impl ListBuilder<'_> {
                 self.tree.is_element(child) && self.style(child).display != Display::None
             })
             .collect();
-        let columns = usize::try_from(style.grid_columns.columns()).unwrap_or(usize::MAX);
+        let columns = style
+            .grid_areas
+            .as_ref()
+            .map_or_else(
+                || usize::try_from(style.grid_columns.columns()).unwrap_or(usize::MAX),
+                rustium_style::GridAreas::columns,
+            )
+            .max(1);
         let gaps = columns.saturating_sub(1) as f32 * style.gap;
         let column_width = ((content_width - gaps).max(0.0)) / columns as f32;
-        // Sparse auto-placement with an occupancy grid (ADR-0021).
-        // Rows are appended until every item has a free span-shaped
-        // slot; no implicit column creation, no dense packing.
-        let mut occupied: Vec<Vec<bool>> = vec![vec![false; columns]];
+        let initial_rows = style
+            .grid_areas
+            .as_ref()
+            .map_or(1, rustium_style::GridAreas::rows)
+            .max(1);
+        let dense = style.grid_auto_flow == rustium_style::GridAutoFlow::Dense;
+        let mut occupied: Vec<Vec<bool>> = vec![vec![false; columns]; initial_rows];
         let mut placements: Vec<(NodeId, usize, usize, usize, usize, Size)> = Vec::new();
+        let mut cursor = (0_usize, 0_usize);
         for &child in &items {
             let child_style = self.style(child);
             let col_span = usize::try_from(child_style.column_span)
@@ -561,9 +581,37 @@ impl ListBuilder<'_> {
                 .unwrap_or(usize::MAX)
                 .max(1);
             let size = self.measure_intrinsic(child, column_width * col_span as f32);
+            let named = child_style
+                .grid_area
+                .as_deref()
+                .and_then(|name| style.grid_areas.as_ref()?.bounds(name));
+            if let Some((row, column, named_row_span, named_col_span)) = named {
+                let row_span = named_row_span.max(1);
+                let col_span = named_col_span.clamp(1, columns);
+                while occupied.len() < row + row_span {
+                    occupied.push(vec![false; columns]);
+                }
+                for cells in occupied.iter_mut().skip(row).take(row_span) {
+                    for cell in cells.iter_mut().skip(column).take(col_span) {
+                        *cell = true;
+                    }
+                }
+                let size = self.measure_intrinsic(child, column_width * col_span as f32);
+                if !dense {
+                    cursor = if column + col_span >= columns {
+                        (row + row_span, 0)
+                    } else {
+                        (row, column + col_span)
+                    };
+                }
+                placements.push((child, row, column, col_span, row_span, size));
+                continue;
+            }
+            let (start_row, start_column) = if dense { (0, 0) } else { cursor };
             let mut placed = None;
-            'search: for row in 0..occupied.len() {
-                for column in 0..=columns.saturating_sub(col_span) {
+            'search: for row in start_row..occupied.len() {
+                let first_column = if row == start_row { start_column } else { 0 };
+                for column in first_column..=columns.saturating_sub(col_span) {
                     let fits = (0..row_span).all(|offset| {
                         let target_row = row + offset;
                         target_row < occupied.len()
@@ -587,6 +635,14 @@ impl ListBuilder<'_> {
                 for cell in cells.iter_mut().skip(column).take(col_span) {
                     *cell = true;
                 }
+            }
+            if !dense {
+                let next_column = column + col_span;
+                cursor = if next_column >= columns {
+                    (row + row_span, 0)
+                } else {
+                    (row, next_column)
+                };
             }
             placements.push((child, row, column, col_span, row_span, size));
         }
@@ -1275,6 +1331,64 @@ mod tests {
         );
         let grown = widths(&html("flex-basis: 20px; flex-grow: 1; flex-shrink: 0;"));
         assert!(grown.iter().all(|&width| width > 20.0), "{grown:?}");
+    }
+
+    #[test]
+    fn relative_position_shifts_paint_without_changing_flow() {
+        let html = "<!DOCTYPE html><html><head><style>\
+            .box { position: relative; top: 20px; left: 30px; background-color: red; }\
+            </style></head><body><div class=\"box\">x</div></body></html>";
+        let dl = render(html, (300.0, 200.0));
+        let rect = dl
+            .items
+            .iter()
+            .find_map(|item| match item {
+                DisplayItem::Rect { rect, color } if color.r == 255 => Some(*rect),
+                _ => None,
+            })
+            .expect("box rectangle");
+        assert!((rect.x - 38.0).abs() < 1.0, "{rect:?}");
+        assert!((rect.y - 28.0).abs() < 1.0, "{rect:?}");
+    }
+
+    #[test]
+    fn grid_auto_flow_dense_backfills_earlier_holes() {
+        let html = |flow: &str| {
+            format!(
+                "<!DOCTYPE html><html><head><style>\
+                 .grid {{ display: grid; grid-template-areas: \"a a\" \"b b\"; \
+                 grid-auto-flow: {flow}; }} \
+                 .first {{ grid-area: b; }}\
+                 </style></head><body><div class=\"grid\">\
+                 <div class=\"first\">A</div><div>B</div></div></body></html>"
+            )
+        };
+        let sparse = text_positions(&render(&html("row"), (300.0, 200.0)));
+        let dense = text_positions(&render(&html("row dense"), (300.0, 200.0)));
+        assert_eq!(sparse.len(), 2);
+        assert_eq!(dense.len(), 2);
+        let sparse_b = sparse.iter().find(|item| item.0 == "B").expect("B");
+        let dense_b = dense.iter().find(|item| item.0 == "B").expect("B");
+        assert!(
+            dense_b.2 < sparse_b.2,
+            "dense placement should use the earlier hole: {sparse:?} {dense:?}"
+        );
+    }
+
+    #[test]
+    fn grid_named_area_places_item_in_its_row() {
+        let html = "<!DOCTYPE html><html><head><style>\
+            .grid { display: grid; grid-template-areas: \"a a\" \"b b\"; } \
+            .first { grid-area: a; background-color: red; } \
+            .second { grid-area: b; background-color: blue; }\
+            </style></head><body><div class=\"grid\">\
+            <div class=\"first\">A</div><div class=\"second\">B</div></div></body></html>";
+        let positions = text_positions(&render(html, (300.0, 200.0)));
+        assert_eq!(positions.len(), 2);
+        assert!(
+            positions[0].2 < positions[1].2,
+            "named area b must be below area a: {positions:?}"
+        );
     }
 
     #[test]

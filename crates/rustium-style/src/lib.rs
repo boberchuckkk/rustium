@@ -103,6 +103,68 @@ impl Default for GridColumns {
     }
 }
 
+/// Named areas declared by `grid-template-areas`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GridAreas {
+    rows: Vec<Vec<String>>,
+}
+
+impl GridAreas {
+    /// Builds an area map, dropping malformed (non-rectangular) rows.
+    #[must_use]
+    pub fn new(rows: Vec<Vec<String>>) -> Self {
+        let width = rows.first().map_or(0, Vec::len);
+        let rows = rows
+            .into_iter()
+            .filter(|row| row.len() == width && width > 0)
+            .collect();
+        Self { rows }
+    }
+
+    /// Number of columns in the template.
+    #[must_use]
+    pub fn columns(&self) -> usize {
+        self.rows.first().map_or(0, Vec::len)
+    }
+
+    /// Number of rows in the template.
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Bounds `(row, column, row_span, column_span)` of a named area.
+    #[must_use]
+    pub fn bounds(&self, name: &str) -> Option<(usize, usize, usize, usize)> {
+        let mut found: Option<(usize, usize, usize, usize)> = None;
+        for (row_index, row) in self.rows.iter().enumerate() {
+            for (column_index, cell) in row.iter().enumerate() {
+                if cell == name {
+                    let (start_row, start_column, _, _) =
+                        found.unwrap_or((row_index, column_index, 1, 1));
+                    found = Some((
+                        start_row.min(row_index),
+                        start_column.min(column_index),
+                        row_index + 1 - start_row.min(row_index),
+                        column_index + 1 - start_column.min(column_index),
+                    ));
+                }
+            }
+        }
+        found
+    }
+}
+
+/// Item placement order in a grid container.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GridAutoFlow {
+    /// Leave earlier holes empty (initial).
+    #[default]
+    Row,
+    /// Fill earlier holes with later items that fit.
+    Dense,
+}
+
 /// The main axis of a flex container. Reverse directions are not
 /// implemented in the Phase 9 subset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -112,6 +174,19 @@ pub enum FlexDirection {
     Row,
     /// Top to bottom.
     Column,
+}
+
+/// Box positioning mode. Only `static` and `relative` affect layout
+/// today; `absolute` is parsed but treated as static (documented).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Position {
+    /// Normal flow (initial).
+    #[default]
+    Static,
+    /// Offset from the normal-flow position.
+    Relative,
+    /// Parsed but not yet taken out of flow.
+    Absolute,
 }
 
 /// How overflowing content is handled. `auto`/`scroll` currently clip
@@ -189,7 +264,7 @@ pub struct Spacing {
 }
 
 /// Declarations collected for one element before defaulting/inheritance.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct DeclaredValues {
     color: Option<Color>,
     background_color: Option<Color>,
@@ -205,6 +280,9 @@ struct DeclaredValues {
     justify_content: Option<JustifyContent>,
     align_items: Option<AlignItems>,
     grid_columns: Option<GridColumns>,
+    grid_areas: Option<GridAreas>,
+    grid_area: Option<String>,
+    grid_auto_flow: Option<GridAutoFlow>,
     gap: Option<Length>,
     column_span: Option<u32>,
     row_span: Option<u32>,
@@ -218,6 +296,8 @@ struct DeclaredValues {
     border_color: Option<Color>,
     box_sizing: Option<BoxSizing>,
     overflow: Option<Overflow>,
+    position: Option<Position>,
+    inset: Option<Sides<Length>>,
 }
 
 /// The fully resolved style of one element.
@@ -255,6 +335,12 @@ pub struct ComputedStyle {
     pub align_items: AlignItems,
     /// Equal-column grid template. Not inherited; initial: 1 column.
     pub grid_columns: GridColumns,
+    /// Named grid areas from `grid-template-areas`.
+    pub grid_areas: Option<GridAreas>,
+    /// Named area assigned to this item by `grid-area`.
+    pub grid_area: Option<String>,
+    /// Auto-placement order.
+    pub grid_auto_flow: GridAutoFlow,
     /// Gap between flex/grid items in CSS pixels (Phase 9, ADR-0020).
     pub gap: Px,
     /// `grid-column: span N` (clamped to the column count).
@@ -281,6 +367,10 @@ pub struct ComputedStyle {
     pub box_sizing: BoxSizing,
     /// Overflow handling for descendants (initial: visible).
     pub overflow: Overflow,
+    /// Positioning mode (initial: static).
+    pub position: Position,
+    /// Resolved offsets for relatively positioned boxes.
+    pub inset: Spacing,
 }
 
 impl Default for ComputedStyle {
@@ -308,6 +398,9 @@ impl ComputedStyle {
             justify_content: JustifyContent::default(),
             align_items: AlignItems::default(),
             grid_columns: GridColumns::default(),
+            grid_areas: None,
+            grid_area: None,
+            grid_auto_flow: GridAutoFlow::default(),
             gap: 0.0,
             column_span: 1,
             row_span: 1,
@@ -321,6 +414,8 @@ impl ComputedStyle {
             border_color: Color::TRANSPARENT,
             box_sizing: BoxSizing::default(),
             overflow: Overflow::default(),
+            position: Position::default(),
+            inset: Spacing::default(),
         }
     }
 
@@ -570,6 +665,7 @@ fn declared_sides(value: &Value) -> Option<Sides<Length>> {
 }
 
 /// Applies one declaration (later applications win).
+#[allow(clippy::too_many_lines)]
 fn apply_declaration(declared: &mut DeclaredValues, declaration: &rustium_css::Declaration) {
     match (declaration.property.as_str(), &declaration.value) {
         ("color", Value::Color(color)) => declared.color = Some(*color),
@@ -584,6 +680,26 @@ fn apply_declaration(declared: &mut DeclaredValues, declaration: &rustium_css::D
         ("max-height", _) => declared.max_height = declared_length(&declaration.value),
         ("border-width", _) => declared.border_width = declared_length(&declaration.value),
         ("border-color", Value::Color(color)) => declared.border_color = Some(*color),
+        ("position", Value::Ident(ident)) => {
+            declared.position = Some(match ident.as_str() {
+                "relative" => Position::Relative,
+                "absolute" => Position::Absolute,
+                _ => Position::Static,
+            });
+        }
+        ("top" | "right" | "bottom" | "left", _) => {
+            if let Some(length) = declared_length(&declaration.value) {
+                let inset = declared
+                    .inset
+                    .get_or_insert_with(|| Sides::uniform(Length::px(0.0)));
+                match declaration.property.as_str() {
+                    "top" => inset.top = length,
+                    "right" => inset.right = length,
+                    "bottom" => inset.bottom = length,
+                    _ => inset.left = length,
+                }
+            }
+        }
         ("overflow", Value::Ident(ident)) => {
             declared.overflow = Some(match ident.as_str() {
                 "hidden" => Overflow::Hidden,
@@ -647,6 +763,19 @@ fn apply_declaration(declared: &mut DeclaredValues, declaration: &rustium_css::D
         }
         ("grid-template-columns", Value::Ident(ident)) => {
             declared.grid_columns = Some(parse_grid_columns(ident));
+        }
+        ("grid-template-areas", Value::GridAreas(rows)) => {
+            declared.grid_areas = Some(GridAreas::new(rows.clone()));
+        }
+        ("grid-area", Value::Ident(ident)) => {
+            declared.grid_area = Some(ident.clone());
+        }
+        ("grid-auto-flow", Value::Ident(ident)) => {
+            declared.grid_auto_flow = Some(if ident.contains("dense") {
+                GridAutoFlow::Dense
+            } else {
+                GridAutoFlow::Row
+            });
         }
         _ => {} // Unknown properties are ignored.
     }
@@ -879,6 +1008,9 @@ fn resolve(
         justify_content: declared.justify_content.unwrap_or_default(),
         align_items: declared.align_items.unwrap_or_default(),
         grid_columns: declared.grid_columns.unwrap_or_default(),
+        grid_areas: declared.grid_areas,
+        grid_area: declared.grid_area,
+        grid_auto_flow: declared.grid_auto_flow.unwrap_or_default(),
         gap: resolve_width(declared.gap).unwrap_or(0.0),
         column_span: declared.column_span.unwrap_or(1),
         row_span: declared.row_span.unwrap_or(1),
@@ -892,6 +1024,25 @@ fn resolve(
         border_color: declared.border_color.unwrap_or(Color::TRANSPARENT),
         box_sizing: declared.box_sizing.unwrap_or_default(),
         overflow: declared.overflow.unwrap_or_default(),
+        position: declared.position.unwrap_or_default(),
+        inset: declared
+            .inset
+            .map_or_else(Spacing::default, |sides| Spacing {
+                top: sides
+                    .top
+                    .resolve(font_size, INITIAL_FONT_SIZE, context.containing_height),
+                right: sides
+                    .right
+                    .resolve(font_size, INITIAL_FONT_SIZE, context.containing_width),
+                bottom: sides.bottom.resolve(
+                    font_size,
+                    INITIAL_FONT_SIZE,
+                    context.containing_height,
+                ),
+                left: sides
+                    .left
+                    .resolve(font_size, INITIAL_FONT_SIZE, context.containing_width),
+            }),
     }
 }
 
@@ -926,6 +1077,43 @@ mod tests {
             name: "class".into(),
             value: value.into(),
         }
+    }
+
+    #[test]
+    fn relative_position_offsets_are_resolved() {
+        let (mut tree, _html, body) = html_with_body_and_children();
+        let box_node = element(&mut tree, body, "div", vec![class("box")]);
+        let sheet = parse_css(".box { position: relative; top: 10px; left: 25%; }");
+        let styles = recalc_with_context(
+            &tree,
+            &[sheet],
+            ResolveContext {
+                containing_width: 200.0,
+                containing_height: 100.0,
+            },
+        );
+        let style = styles.get(box_node);
+        assert_eq!(style.position, Position::Relative);
+        assert_eq!(style.inset.top, 10.0);
+        assert_eq!(style.inset.left, 50.0);
+    }
+
+    #[test]
+    fn grid_areas_and_dense_flow_are_resolved() {
+        let (mut tree, _html, body) = html_with_body_and_children();
+        let grid = element(&mut tree, body, "div", vec![class("grid")]);
+        let item = element(&mut tree, grid, "div", vec![class("item")]);
+        let sheet = parse_css(
+            ".grid { display: grid; grid-template-areas: \"a a\" \"b b\"; \
+             grid-auto-flow: dense; } .item { grid-area: b; }",
+        );
+        let styles = recalc(&tree, &[sheet]);
+        let grid_style = styles.get(grid);
+        let areas = grid_style.grid_areas.as_ref().expect("areas");
+        assert_eq!(areas.columns(), 2);
+        assert_eq!(areas.bounds("b"), Some((1, 0, 1, 2)));
+        assert_eq!(grid_style.grid_auto_flow, GridAutoFlow::Dense);
+        assert_eq!(styles.get(item).grid_area.as_deref(), Some("b"));
     }
 
     #[test]

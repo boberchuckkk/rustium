@@ -29,9 +29,11 @@ Planned priority order:
    compatibility note in ADR-0039 and the CHANGELOG.
 3. **P2 — CSS/layout.** Done so far: relative units and min/max sizes
    (ADR-0041), row flex grow/shrink/basis/wrap (ADR-0042) and overflow
-   clipping (ADR-0043). Remaining: grid named lines/areas/dense packing,
-   positioning, scrolling/scrollbars and column wrapping. Every item
-   needs tests, WPT evidence where applicable and updated baselines.
+   clipping (ADR-0043), named grid areas with dense packing (ADR-0044)
+   and relative positioning (ADR-0045). Remaining: named grid lines,
+   absolute positioning, scrolling/scrollbars and column wrapping.
+   Every item needs tests, WPT evidence where applicable and updated
+   baselines.
 4. **P3 — Conformance evidence.** Rerun the 117 known html5lib-tree
    failures, reduce only what is upstream-fixable, raise the regression
    baseline after a real run, and never copy results without running them.

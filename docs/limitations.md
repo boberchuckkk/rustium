@@ -13,10 +13,12 @@ or is absent; nothing below is presented as working.
   properties, layers, media queries, pseudo-elements beyond the
   implemented pseudo-class subset, `border` shorthand, per-side
   borders, transforms, gradients and filters.
-- Layout: row flex grow/shrink/basis/wrap and overflow clipping are
-  implemented (ADRs 0042–0043). Still absent: column wrapping,
-  scrolling/scrollbars, named grid lines/areas/dense packing, floats
-  and positioning. Text clipping under `overflow` is approximate.
+- Layout: row flex grow/shrink/basis/wrap, overflow clipping, named
+  grid areas with dense packing and relative positioning are
+  implemented (ADRs 0042–0045). Still absent: named grid lines,
+  column wrapping, scrolling/scrollbars, absolute positioning, floats
+  and stacking contexts. Text clipping under `overflow` is approximate;
+  `absolute` is parsed but treated as static.
 - Text: embedded Go Regular; no shaping/kerning, no complex scripts,
   no UAX #14 line breaking, no `vertical-align`.
 

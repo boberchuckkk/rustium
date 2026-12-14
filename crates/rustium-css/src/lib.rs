@@ -128,6 +128,8 @@ pub enum Value {
     Integer(u32),
     /// A non-negative number (`flex-grow`/`flex-shrink`).
     Number(f32),
+    /// Rows of named grid areas from `grid-template-areas`.
+    GridAreas(Vec<Vec<String>>),
     /// Per-side lengths (resolved `margin`/`padding` shorthand).
     Box(Sides<Px>),
     /// Any other identifier (`display` keywords and, later, more).
@@ -446,6 +448,7 @@ fn parse_length_value_or_value(text: &str) -> Option<Value> {
 /// properties are validated strictly; unknown properties keep their value
 /// as an identifier (the style stage ignores them).
 #[must_use]
+#[allow(clippy::too_many_lines)]
 fn parse_value(property: &str, text: &str) -> Option<Value> {
     match property {
         "margin" | "padding" => {
@@ -487,7 +490,9 @@ fn parse_value(property: &str, text: &str) -> Option<Value> {
         }
         "color" | "background-color" | "border-color" => Some(Value::Color(parse_color(text)?)),
         "width" | "height" | "min-width" | "max-width" | "min-height" | "max-height"
-        | "border-width" | "font-size" | "flex-basis" => parse_length_value_or_value(text),
+        | "border-width" | "font-size" | "flex-basis" | "top" | "right" | "bottom" | "left" => {
+            parse_length_value_or_value(text)
+        }
         "gap" => {
             let first = text.split_whitespace().next().unwrap_or_default();
             parse_length_value_or_value(first)
@@ -502,6 +507,22 @@ fn parse_value(property: &str, text: &str) -> Option<Value> {
                 "nowrap" | "wrap" => Some(Value::Ident(ident)),
                 _ => None,
             }
+        }
+        "grid-template-areas" => {
+            let mut rows = Vec::new();
+            let mut rest = text.trim();
+            while let Some(start) = rest.find('"') {
+                let after = &rest[start + 1..];
+                let end = after.find('"')?;
+                rows.push(
+                    after[..end]
+                        .split_whitespace()
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>(),
+                );
+                rest = after[end + 1..].trim();
+            }
+            (!rows.is_empty() && rest.is_empty()).then_some(Value::GridAreas(rows))
         }
         "grid-column" | "grid-row" => {
             let ident = text.trim().to_ascii_lowercase();
@@ -522,6 +543,13 @@ fn parse_value(property: &str, text: &str) -> Option<Value> {
                     Some(Value::Ident(ident))
                 }
                 _ => None, // Other display values are a later phase.
+            }
+        }
+        "position" => {
+            let ident = text.trim().to_ascii_lowercase();
+            match ident.as_str() {
+                "static" | "relative" | "absolute" => Some(Value::Ident(ident)),
+                _ => None,
             }
         }
         "overflow" => {
