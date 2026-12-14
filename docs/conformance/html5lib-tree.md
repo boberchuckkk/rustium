@@ -21,6 +21,17 @@ passing at least the recorded baseline count
 (`tests/conformance/src/baseline.rs`). Raising the baseline when
 failures are fixed is expected; dropping below it fails CI.
 
+**Rerun 2026-12-14 (P3):** the corpus was executed again on the
+post-v0.1.0 workspace. Totals were unchanged: pass 1842, fail 117,
+skip 8. Sampling the non-processing-instruction failures showed
+adoption-agency text handling, the newer `search` element, frameset
+placement and text decoding differences — all originate in html5ever's
+tree construction, not in Rustium's DOM sink or harness. No baseline
+was raised because no failure was actually fixed. The 84
+`processing-instructions.dat` failures remain an upstream tokenizer
+gap; 88 of the 117 recorded failures come from that family plus the
+`import` processing instruction.
+
 ## Provenance
 
 - Source: `web-platform-tests/wpt`, directory

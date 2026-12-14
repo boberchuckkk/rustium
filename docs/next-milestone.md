@@ -34,9 +34,11 @@ Planned priority order:
    absolute positioning, scrolling/scrollbars and column wrapping.
    Every item needs tests, WPT evidence where applicable and updated
    baselines.
-4. **P3 — Conformance evidence.** Rerun the 117 known html5lib-tree
-   failures, reduce only what is upstream-fixable, raise the regression
-   baseline after a real run, and never copy results without running them.
+4. **P3 — Conformance evidence.** Done: corpus rerun on 2026-12-14
+   (pass 1842, fail 117, skip 8); sampled failures are upstream
+   html5ever gaps, so no baseline was raised and no fix was claimed
+   (`docs/baselines/p3.md`). No WPT CSS/DOM corpus is vendored; P1–P2
+   features rely on executed unit/integration tests.
 5. **P4 — Platform, performance, extensions.** Android backend with a
    real device/emulator test; profiling before any optimization; ADR-0025
    acceptance before extension work, wasmi per ADR-0029 without a new JIT

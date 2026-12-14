@@ -29,6 +29,9 @@ Keep a Changelog; versions follow Semantic Versioning.
   grow/shrink/basis/wrap and overflow clipping (ADRs 0041–0043).
 - Named grid areas with dense auto-flow and relative positioning
   groundwork (ADRs 0044–0045); `absolute` is parsed but not implemented.
+- Conformance rerun recorded in `docs/baselines/p3.md`: 1842 pass /
+  117 fail / 8 skip, with no baseline raise because the sampled
+  failures are upstream parser gaps.
 - No version tag is associated with these changes.
 
 ### Changed

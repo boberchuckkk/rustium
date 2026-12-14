@@ -84,7 +84,8 @@ deterministic timers, DOM collections/mutation APIs, a script-visible
 `Event` object and an inline `style` bridge. This is not a new release or
 tag; see [docs/baselines/p0.md](docs/baselines/p0.md),
 [docs/baselines/p1.md](docs/baselines/p1.md),
-[docs/baselines/p2.md](docs/baselines/p2.md) and ADRs 0032–0045.
+[docs/baselines/p2.md](docs/baselines/p2.md),
+[docs/baselines/p3.md](docs/baselines/p3.md) and ADRs 0032–0045.
 
 **Engine pipeline:** HTML → DOM → CSS subset → style → layout → display
 list → software raster or GPU compositor, with inline scripts before
