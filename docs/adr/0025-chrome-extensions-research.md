@@ -1,8 +1,8 @@
 # ADR-0025: Chrome Web Extensions Compatibility — Research and Scope
 
 Date: 2026-11-30
-Status: Proposed (design only; no implementation permitted before
-acceptance, per ROADMAP Phase 9+)
+Status: Accepted as research scope; implementation explicitly deferred
+by ADR-0046 (no implementation permitted before a separate decision)
 
 ## Context
 

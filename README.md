@@ -85,7 +85,8 @@ deterministic timers, DOM collections/mutation APIs, a script-visible
 tag; see [docs/baselines/p0.md](docs/baselines/p0.md),
 [docs/baselines/p1.md](docs/baselines/p1.md),
 [docs/baselines/p2.md](docs/baselines/p2.md),
-[docs/baselines/p3.md](docs/baselines/p3.md) and ADRs 0032–0045.
+[docs/baselines/p3.md](docs/baselines/p3.md),
+[docs/baselines/p4.md](docs/baselines/p4.md) and ADRs 0032–0046.
 
 **Engine pipeline:** HTML → DOM → CSS subset → style → layout → display
 list → software raster or GPU compositor, with inline scripts before

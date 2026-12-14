@@ -27,7 +27,7 @@ Planned priority order:
    `stopPropagation` (ADR-0039), and the inline `style` bridge
    (ADR-0040). The listener argument change is recorded as a
    compatibility note in ADR-0039 and the CHANGELOG.
-3. **P2 — CSS/layout.** Done so far: relative units and min/max sizes
+3. **P2 — CSS/layout.** Done: relative units and min/max sizes
    (ADR-0041), row flex grow/shrink/basis/wrap (ADR-0042) and overflow
    clipping (ADR-0043), named grid areas with dense packing (ADR-0044)
    and relative positioning (ADR-0045). Remaining: named grid lines,
@@ -39,10 +39,12 @@ Planned priority order:
    html5ever gaps, so no baseline was raised and no fix was claimed
    (`docs/baselines/p3.md`). No WPT CSS/DOM corpus is vendored; P1–P2
    features rely on executed unit/integration tests.
-5. **P4 — Platform, performance, extensions.** Android backend with a
-   real device/emulator test; profiling before any optimization; ADR-0025
-   acceptance before extension work, wasmi per ADR-0029 without a new JIT
-   decision.
+5. **P4 — Platform, performance, extensions.** Done: reduced-setting
+   CPU measurements recorded in `docs/baselines/p4.md` with no
+   optimization performed; ADR-0046 accepts ADR-0025 research only,
+   defers implementation, keeps wasmi per ADR-0029 and adds no JIT or
+   JS `WebAssembly` global. Android remains blocked without a device or
+   emulator test and is not claimed.
 
 Explicit non-goals for this milestone: no new release/version tag, no
 engine rewrite, no placeholder APIs, no unjustified dependencies, no

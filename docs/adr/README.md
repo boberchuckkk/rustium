@@ -66,3 +66,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0043| Overflow clipping                                           | Accepted |
 | ADR-0044| Named grid areas and dense auto-flow                        | Accepted |
 | ADR-0045| Relative positioning groundwork                             | Accepted |
+| ADR-0046| Extensions and JS WebAssembly scope decision                | Accepted |
