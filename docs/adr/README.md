@@ -76,3 +76,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0053| Shell URL loading path (P7-0 navigation glue)                  | Accepted |
 | ADR-0054| Automatic subresource loading in navigation sessions (P7-1)    | Accepted |
 | ADR-0055| First-window chrome, history and document scrolling (P7-2)     | Accepted |
+| ADR-0056| Form submission and POST fetching (P7-3)                       | Accepted |

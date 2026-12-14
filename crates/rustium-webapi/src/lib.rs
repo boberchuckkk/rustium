@@ -511,6 +511,59 @@ impl HostBridge for EventBridge {
     }
 }
 
+/// Native checkbox/radio state change for a click activation,
+/// shared by scripted `.click()` and host clicks so both paths
+/// behave identically (ADR-0056). Radio grouping is by `name`
+/// across the whole document (form scoping is future work).
+fn apply_click_activation(state: &Rc<RefCell<DomState>>, node: NodeId) {
+    let control = state
+        .borrow()
+        .tree
+        .attribute(node, "type")
+        .map(str::to_ascii_lowercase);
+    match control.as_deref() {
+        Some("checkbox") => {
+            if state.borrow().tree.attribute(node, "checked").is_some() {
+                remove_attribute(state, node, "checked");
+            } else {
+                set_attribute(state, node, "checked", "");
+            }
+        }
+        Some("radio") => {
+            let group = state
+                .borrow()
+                .tree
+                .attribute(node, "name")
+                .map(str::to_owned);
+            let mut others = Vec::new();
+            {
+                let borrowed = state.borrow();
+                let document = borrowed.tree.document();
+                for other in borrowed.tree.descendants(document) {
+                    if other == node || !borrowed.tree.is_element(other) {
+                        continue;
+                    }
+                    let is_radio = borrowed
+                        .tree
+                        .attribute(other, "type")
+                        .is_some_and(|value| value.eq_ignore_ascii_case("radio"));
+                    let same_group = group
+                        .as_deref()
+                        .is_some_and(|name| borrowed.tree.attribute(other, "name") == Some(name));
+                    if is_radio && same_group {
+                        others.push(other);
+                    }
+                }
+            }
+            for other in others {
+                remove_attribute(state, other, "checked");
+            }
+            set_attribute(state, node, "checked", "");
+        }
+        _ => {}
+    }
+}
+
 fn set_attribute(state: &Rc<RefCell<DomState>>, node: NodeId, name: &str, value: &str) {
     let mut state = state.borrow_mut();
     if let Some(element) = state.tree.element_mut(node) {
@@ -850,60 +903,7 @@ impl DomBridge {
             "click" => {
                 // Native control state changes happen before the event
                 // so listeners observe the new state (ADR-0030).
-                let control = self
-                    .state
-                    .borrow()
-                    .tree
-                    .attribute(node, "type")
-                    .map(str::to_ascii_lowercase);
-                match control.as_deref() {
-                    Some("checkbox") => {
-                        if self
-                            .state
-                            .borrow()
-                            .tree
-                            .attribute(node, "checked")
-                            .is_some()
-                        {
-                            remove_attribute(&self.state, node, "checked");
-                        } else {
-                            set_attribute(&self.state, node, "checked", "");
-                        }
-                    }
-                    Some("radio") => {
-                        let group = self
-                            .state
-                            .borrow()
-                            .tree
-                            .attribute(node, "name")
-                            .map(str::to_owned);
-                        let mut others = Vec::new();
-                        {
-                            let state = self.state.borrow();
-                            let document = state.tree.document();
-                            for other in state.tree.descendants(document) {
-                                if other == node || !state.tree.is_element(other) {
-                                    continue;
-                                }
-                                let is_radio = state
-                                    .tree
-                                    .attribute(other, "type")
-                                    .is_some_and(|value| value.eq_ignore_ascii_case("radio"));
-                                let same_group = group.as_deref().is_some_and(|name| {
-                                    state.tree.attribute(other, "name") == Some(name)
-                                });
-                                if is_radio && same_group {
-                                    others.push(other);
-                                }
-                            }
-                        }
-                        for other in others {
-                            remove_attribute(&self.state, other, "checked");
-                        }
-                        set_attribute(&self.state, node, "checked", "");
-                    }
-                    _ => {}
-                }
+                apply_click_activation(&self.state, node);
                 // Scripted clicks queue an event; the runtime drains
                 // them after the script finishes (ADR-0023).
                 self.clicks.borrow_mut().push(PendingClick {
@@ -1394,6 +1394,18 @@ impl ScriptRuntime {
     /// Returns [`Error::Js`] if a JS listener throws.
     pub fn dispatch_event(&mut self, target: NodeId, type_name: &str) -> Result<bool> {
         self.dispatch_internal(target, type_name, None)
+    }
+
+    /// Trusted host click: native activation (checkbox/radio) runs
+    /// first, then the `click` event dispatches — the same default
+    /// behavior scripted `.click()` applies (ADR-0056). Returns
+    /// whether the default action is still allowed.
+    ///
+    /// # Errors
+    /// Returns [`Error::Js`] if a JS listener throws.
+    pub fn host_click(&mut self, target: NodeId) -> Result<bool> {
+        apply_click_activation(&self.state, target);
+        self.dispatch_event(target, "click")
     }
 
     /// Dispatches a `keydown` event carrying `key` (ADR-0055).

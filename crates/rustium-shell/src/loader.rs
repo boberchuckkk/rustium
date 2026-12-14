@@ -62,6 +62,13 @@ impl Loader {
         })
     }
 
+    /// The shared profile cookie jar (cloned `Arc` for handing to
+    /// the next navigation's loader, ADR-0056).
+    #[must_use]
+    pub(crate) fn jar(&self) -> Arc<CookieJar> {
+        Arc::clone(&self.jar)
+    }
+
     /// Resolves `reference` against the document base URL. Only
     /// absolute http(s) results are fetchable; everything else
     /// (other schemes, malformed references) returns `None`.
@@ -109,6 +116,7 @@ impl Loader {
             url: absolute_url.to_owned(),
             method: "GET".to_owned(),
             headers,
+            body: None,
         };
         let response = self
             .fetcher

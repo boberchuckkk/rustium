@@ -271,27 +271,44 @@ impl App {
         }
     }
 
+    /// If the session URL changed under an interaction (anchor or
+    /// form navigation inside the session), record it in history.
+    fn note_url_change(&mut self, before: Option<&str>) {
+        let now = self
+            .session
+            .as_ref()
+            .and_then(|session| session.url())
+            .map(str::to_owned);
+        if let Some(now) = now
+            && Some(now.as_str()) != before
+        {
+            self.history.push(now.clone());
+            self.source = Source::Url(now);
+            self.update_title();
+        }
+    }
+
+    fn session_url(&self) -> Option<String> {
+        self.session
+            .as_ref()
+            .and_then(|session| session.url())
+            .map(str::to_owned)
+    }
+
     /// Dispatches a left-button press as a DOM click at the cursor,
     /// then repaints. Hit testing is host-side (ADR-0018).
     fn click(&mut self) {
         let viewport = self.current_viewport();
         let (x, y) = self.cursor;
-        let Some(session) = self.session.as_mut() else {
-            return;
+        let before = self.session_url();
+        let result = {
+            let Some(session) = self.session.as_mut() else {
+                return;
+            };
+            session.click_at(x, y, viewport)
         };
-        let navigated_from = session.url().map(str::to_owned);
-        match session.click_at(x, y, viewport) {
-            Ok(_) => {
-                // Anchor navigation (P7-4) replaces the session
-                // content in place; record it in history.
-                if let Some(now) = session.url().map(str::to_owned)
-                    && Some(now.as_str()) != navigated_from.as_deref()
-                {
-                    self.history.push(now.clone());
-                    self.source = Source::Url(now);
-                    self.update_title();
-                }
-            }
+        match result {
+            Ok(_) => self.note_url_change(before.as_deref()),
             Err(err) => Self::fail(&format!("click event: {err}")),
         }
     }
@@ -347,11 +364,15 @@ impl App {
             return KeyAction::None;
         }
         // Everything else is page input.
+        let before = self.session_url();
         if let Some(key_name) = key_name(&event.logical_key)
             && let Some(session) = self.session.as_mut()
         {
             match session.key_at(&key_name, viewport) {
-                Ok(_) => self.present(),
+                Ok(_) => {
+                    self.note_url_change(before.as_deref());
+                    self.present();
+                }
                 Err(err) => Self::fail(&format!("key event: {err}")),
             }
         }

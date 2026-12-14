@@ -72,6 +72,10 @@ or is absent; nothing below is presented as working.
   `stopPropagation`, and a reviewed inline `style` property set.
   Still absent: `fetch` from scripts, full CSSOM, live collections,
   mouse/keyboard event objects, `location`, history and storage APIs.
+  Forms: GET and POST (urlencoded) submission works from host
+  clicks and Enter, with successful-control collection; `<select>`
+  values, file inputs and multipart encoding are unsupported, and
+  scripted `.click()` on a submit button does not navigate.
   The v0.1.0 audit is a historical baseline.
 - WASM: wasmi interpreter with fuel; no WASI, no JS `WebAssembly`
   global, no host imports.

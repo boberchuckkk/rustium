@@ -7,7 +7,7 @@ use std::net::TcpListener;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use http_body_util::Full;
+use http_body_util::{BodyExt as _, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -87,17 +87,30 @@ impl Router {
                             let service = service_fn(move |req: Request<Incoming>| {
                                 let png = png.clone();
                                 async move {
+                                    let path = req.uri().path().to_owned();
+                                    let query = req.uri().query().unwrap_or_default().to_owned();
                                     let cookie = req
                                         .headers()
                                         .get("cookie")
                                         .and_then(|value| value.to_str().ok())
                                         .unwrap_or_default()
                                         .to_owned();
+                                    let posted = if path == "/login" {
+                                        match req.into_body().collect().await {
+                                            Ok(collected) => {
+                                                String::from_utf8_lossy(&collected.to_bytes())
+                                                    .into_owned()
+                                            }
+                                            Err(_) => String::new(),
+                                        }
+                                    } else {
+                                        String::new()
+                                    };
                                     let (status, headers, body): (
                                         StatusCode,
                                         Vec<(String, String)>,
                                         Bytes,
-                                    ) = match req.uri().path() {
+                                    ) = match path.as_str() {
                                         "/old" => (
                                             StatusCode::FOUND,
                                             vec![("location".into(), "/new".into())],
@@ -187,6 +200,60 @@ impl Router {
                                                 Bytes::from_static(body.as_bytes()),
                                             )
                                         }
+                                        "/formpage" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><body>\
+                                                <form action=\"/search\" method=\"get\">\
+                                                <input id=\"q\" name=\"q\" value=\"rust lang&amp;co\" \
+                                                style=\"width: 200px; height: 20px; background-color: #ff0000;\">\
+                                                <button type=\"submit\" style=\"width: 60px; height: 20px; background-color: #00ff00;\">Go</button>\
+                                                </form></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/search" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from(format!(
+                                                "<!DOCTYPE html><html><body><p>query: {query}</p></body></html>"
+                                            )),
+                                        ),
+                                        "/loginpage" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><body>\
+                                                <form action=\"/login\" method=\"post\">\
+                                                <input name=\"user\" value=\"a\">\
+                                                <input name=\"pass\" value=\"b\">\
+                                                <button type=\"submit\" style=\"width: 60px; height: 20px; background-color: #00ff00;\">Log in</button>\
+                                                </form></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/login" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from(format!(
+                                                "<!DOCTYPE html><html><body><p>login: {posted}</p></body></html>"
+                                            )),
+                                        ),
+                                        "/prevent" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><body>\
+                                                <form action=\"/search\" method=\"get\">\
+                                                <input id=\"q\" name=\"q\" value=\"x\" \
+                                                style=\"width: 200px; height: 20px; background-color: #ff0000;\">\
+                                                </form>\
+                                                <script>document.querySelector('form').addEventListener('submit', function (e) { e.preventDefault(); });</script>\
+                                                </body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
                                         _ => (
                                             StatusCode::NOT_FOUND,
                                             vec![],
@@ -391,5 +458,84 @@ fn navigation_404_body_still_renders() {
         page_texts(&session).iter().any(|t| t.contains("not here")),
         "{:?}",
         page_texts(&session)
+    );
+}
+
+fn find_by_tag(session: &PageSession, tag: &str) -> rustium_dom::NodeId {
+    let tree = session.state().borrow().tree.clone();
+    tree.descendants(tree.document())
+        .find(|&node| {
+            tree.element(node)
+                .is_some_and(|element| element.local_name == tag)
+        })
+        .unwrap_or_else(|| panic!("{tag} exists"))
+}
+
+fn click_center(session: &mut PageSession, node: rustium_dom::NodeId) {
+    let rect = session
+        .display_list()
+        .hits
+        .rects
+        .iter()
+        .find(|rect| rect.node == node)
+        .copied()
+        .expect("hit rect");
+    session
+        .click_at(rect.x + 1.0, rect.y + 1.0, VIEWPORT)
+        .expect("click");
+}
+
+#[test]
+fn form_get_submit_via_enter_navigates_with_encoded_query() {
+    let server = Router::start();
+    let mut session =
+        PageSession::load_url(&format!("{}/formpage", server.base), VIEWPORT).expect("load");
+    let input = find_by_tag(&session, "input");
+    click_center(&mut session, input);
+    session.key_at("Enter", VIEWPORT).expect("enter");
+    assert_eq!(
+        session.url(),
+        Some(format!("{}/search?q=rust+lang%26co", server.base).as_str())
+    );
+    assert!(
+        page_texts(&session)
+            .iter()
+            .any(|t| t.contains("query: q=rust+lang%26co")),
+        "{:?}",
+        page_texts(&session)
+    );
+}
+
+#[test]
+fn form_post_submit_sends_encoded_body() {
+    let server = Router::start();
+    let mut session =
+        PageSession::load_url(&format!("{}/loginpage", server.base), VIEWPORT).expect("load");
+    let button = find_by_tag(&session, "button");
+    click_center(&mut session, button);
+    assert_eq!(
+        session.url(),
+        Some(format!("{}/login", server.base).as_str())
+    );
+    assert!(
+        page_texts(&session)
+            .iter()
+            .any(|t| t.contains("login: user=a&pass=b")),
+        "{:?}",
+        page_texts(&session)
+    );
+}
+
+#[test]
+fn submit_prevent_default_blocks_navigation() {
+    let server = Router::start();
+    let mut session =
+        PageSession::load_url(&format!("{}/prevent", server.base), VIEWPORT).expect("load");
+    let input = find_by_tag(&session, "input");
+    click_center(&mut session, input);
+    session.key_at("Enter", VIEWPORT).expect("enter");
+    assert_eq!(
+        session.url(),
+        Some(format!("{}/prevent", server.base).as_str())
     );
 }

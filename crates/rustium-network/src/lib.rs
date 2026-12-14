@@ -27,15 +27,18 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Per-request timeout. A hung server cannot stall the engine forever.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// A fetch request. Phase 7 supports GET only; other methods fail loudly.
+/// A fetch request. GET and POST are implemented (P7-3); other
+/// methods fail loudly with `NotImplemented`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     /// Absolute URL (only `http`/`https` are fetchable).
     pub url: String,
-    /// HTTP method (currently only `GET` is implemented).
+    /// HTTP method (`GET` or `POST`).
     pub method: String,
     /// Request headers (name/value pairs, in order).
     pub headers: Vec<(String, String)>,
+    /// Request body bytes (`POST` only; `None` sends an empty body).
+    pub body: Option<Vec<u8>>,
 }
 
 impl Request {
@@ -46,6 +49,18 @@ impl Request {
             url: url.into(),
             method: "GET".to_owned(),
             headers: Vec::new(),
+            body: None,
+        }
+    }
+
+    /// Creates a POST request for `url` with a body and content type.
+    #[must_use]
+    pub fn post(url: impl Into<String>, body: Vec<u8>, content_type: &str) -> Self {
+        Self {
+            url: url.into(),
+            method: "POST".to_owned(),
+            headers: vec![("Content-Type".to_owned(), content_type.to_owned())],
+            body: Some(body),
         }
     }
 }
@@ -377,17 +392,25 @@ impl Fetcher {
         if token.is_cancelled() {
             return Err(fetch_to_error(&FetchError::Cancelled));
         }
-        if request.method != "GET" {
-            return Err(Error::NotImplemented("non-GET fetch methods"));
+        if request.method != "GET" && request.method != "POST" {
+            return Err(Error::NotImplemented(
+                "only GET and POST fetch methods are implemented",
+            ));
         }
         let mut url = request.url.clone();
         let mut headers = request.headers.clone();
+        // After the first hop, redirects become bodyless GETs with
+        // no forwarded headers (the common 301/302/303 behavior;
+        // 307/308 method preservation is future work).
+        let mut method = request.method.clone();
+        let mut body = request.body.clone();
         let mut hops = 0u8;
         loop {
             let hop_request = Request {
                 url: url.clone(),
-                method: "GET".to_owned(),
+                method: method.clone(),
                 headers,
+                body: body.clone(),
             };
             if token.is_cancelled() {
                 return Err(fetch_to_error(&FetchError::Cancelled));
@@ -410,6 +433,8 @@ impl Fetcher {
                 .map_err(|error| fetch_to_error(&error))?;
             url = next;
             headers = Vec::new();
+            "GET".clone_into(&mut method);
+            body = None;
             hops += 1;
         }
     }
@@ -419,14 +444,17 @@ impl Fetcher {
         if token.is_cancelled() {
             return Err(fetch_to_error(&FetchError::Cancelled));
         }
-        if request.method != "GET" {
-            return Err(Error::NotImplemented("non-GET fetch methods"));
+        if request.method != "GET" && request.method != "POST" {
+            return Err(Error::NotImplemented(
+                "only GET and POST fetch methods are implemented",
+            ));
         }
         let (url, _origin) = self
             .check_url(&request.url)
             .map_err(|error| fetch_to_error(&error))?;
 
-        if let Some(cache) = &self.cache
+        if request.method == "GET"
+            && let Some(cache) = &self.cache
             && let Some(cached) = cache.get(&url, SystemTime::now())
             && cached.is_fresh(SystemTime::now())
         {
@@ -445,12 +473,17 @@ impl Fetcher {
                 let uri = url
                     .parse::<hyper::Uri>()
                     .map_err(|error| FetchError::InvalidUrl(error.to_string()))?;
-                let mut builder = hyper::Request::builder().uri(uri).method("GET");
+                let method = match request.method.as_str() {
+                    "POST" => hyper::Method::POST,
+                    _ => hyper::Method::GET,
+                };
+                let mut builder = hyper::Request::builder().uri(uri).method(method);
                 for (name, value) in &request.headers {
                     builder = builder.header(name, value);
                 }
+                let body = Bytes::from(request.body.clone().unwrap_or_default());
                 let request = builder
-                    .body(Full::<Bytes>::new(Bytes::new()))
+                    .body(Full::<Bytes>::new(body))
                     .map_err(|error| FetchError::InvalidUrl(error.to_string()))?;
                 let future = self.client.request(request);
                 let response = tokio::select! {
@@ -492,7 +525,8 @@ impl Fetcher {
 
         // Only successful responses are cacheable; a cached redirect
         // would bypass the per-hop policy checks on a later load.
-        if let Some(cache) = &self.cache
+        if request.method == "GET"
+            && let Some(cache) = &self.cache
             && (200..300).contains(&response.status)
             && cache_lifetime(&response.headers).is_some()
         {
@@ -586,12 +620,15 @@ mod tests {
     }
 
     #[test]
-    fn non_get_fails_loudly() {
+    fn unsupported_method_fails_loudly() {
         let mut request = Request::get("http://localhost:1/");
-        request.method = "POST".to_owned();
+        request.method = "PUT".to_owned();
         let fetcher = Fetcher::new(FetchPolicy::new(None, false)).expect("fetcher");
         let error = fetcher.fetch(&request).unwrap_err();
-        assert_eq!(error, Error::NotImplemented("non-GET fetch methods"));
+        assert_eq!(
+            error,
+            Error::NotImplemented("only GET and POST fetch methods are implemented")
+        );
     }
 
     #[test]

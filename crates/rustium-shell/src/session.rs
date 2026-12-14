@@ -51,6 +51,140 @@ impl std::fmt::Debug for PageSession {
     }
 }
 
+/// Nearest `<form>` ancestor of `node` (including itself).
+fn form_ancestor(tree: &Tree, node: NodeId) -> Option<NodeId> {
+    let mut current = Some(node);
+    while let Some(node) = current {
+        if tree
+            .element(node)
+            .is_some_and(|element| element.local_name == "form")
+        {
+            return Some(node);
+        }
+        current = tree.parent(node);
+    }
+    None
+}
+
+/// Whether `node` activates form submission when clicked:
+/// `<input type=submit>`, or `<button>` with missing/`submit` type.
+fn is_submit_control(tree: &Tree, node: NodeId) -> bool {
+    let Some(element) = tree.element(node) else {
+        return false;
+    };
+    let ty = tree
+        .attribute(node, "type")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    match element.local_name.as_str() {
+        "input" => ty == "submit",
+        "button" => ty.is_empty() || ty == "submit",
+        _ => false,
+    }
+}
+
+/// Concatenated descendant text (textarea initial value).
+fn text_content(tree: &Tree, node: NodeId) -> String {
+    tree.descendants(node)
+        .filter_map(|descendant| tree.text(descendant))
+        .collect()
+}
+
+/// Successful-control collection for submission (ADR-0056), in
+/// document order: named, enabled `input`/`textarea` descendants,
+/// checkbox/radio only when checked (value defaults to `"on"`),
+/// submit controls only via the activated `submitter`. `<select>`
+/// has no implemented value model yet and contributes nothing.
+fn collect_successful_controls(
+    tree: &Tree,
+    form: NodeId,
+    submitter: Option<NodeId>,
+) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    for node in tree.descendants(form) {
+        let Some(element) = tree.element(node) else {
+            continue;
+        };
+        if tree.attribute(node, "disabled").is_some() {
+            continue;
+        }
+        let name = tree.attribute(node, "name").unwrap_or_default();
+        if name.is_empty() {
+            continue;
+        }
+        let value = tree.attribute(node, "value").unwrap_or_default();
+        let included = match element.local_name.as_str() {
+            "input" => {
+                let ty = tree
+                    .attribute(node, "type")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase();
+                match ty.as_str() {
+                    "checkbox" | "radio" => {
+                        if tree.attribute(node, "checked").is_some() {
+                            Some(if value.is_empty() {
+                                "on".to_owned()
+                            } else {
+                                value.to_owned()
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                    "submit" => (submitter == Some(node)).then(|| value.to_owned()),
+                    "button" | "reset" | "file" | "image" => None,
+                    _ => Some(value.to_owned()),
+                }
+            }
+            "textarea" => Some(
+                tree.attribute(node, "value")
+                    .map_or_else(|| text_content(tree, node), str::to_owned),
+            ),
+            "button" => (submitter == Some(node)).then(|| value.to_owned()),
+            _ => None,
+        };
+        if let Some(value) = included {
+            pairs.push((name.to_owned(), value));
+        }
+    }
+    pairs
+}
+
+/// `application/x-www-form-urlencoded` serialization (ADR-0056).
+fn encode_form_pairs(pairs: &[(String, String)]) -> String {
+    pairs
+        .iter()
+        .map(|(name, value)| {
+            format!(
+                "{}={}",
+                url_encode_component(name),
+                url_encode_component(value)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn url_encode_component(text: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
+                encoded.push(byte as char);
+            }
+            b' ' => encoded.push('+'),
+            _ => {
+                let _ = write!(encoded, "%{byte:02X}");
+            }
+        }
+    }
+    encoded
+}
+
 /// Whether `node` is a text-editable element for keyboard input
 /// (ADR-0055): `<textarea>`, or `<input>` with a missing/text-like
 /// `type`.
@@ -282,6 +416,17 @@ impl PageSession {
         url: &str,
         jar: &CookieJar,
     ) -> std::result::Result<(String, DocumentSecurity, String), String> {
+        Self::fetch_document_with(url, jar, "GET", None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fetch_document_with(
+        url: &str,
+        jar: &CookieJar,
+        method: &str,
+        body: Option<Vec<u8>>,
+        content_type: Option<&str>,
+    ) -> std::result::Result<(String, DocumentSecurity, String), String> {
         let origin = rustium_security::Origin::parse(url).map_err(|error| error.to_string())?;
         // Navigation fetch: the top-level document and its redirects
         // (including cross-origin http→https upgrades) must load, so
@@ -301,10 +446,14 @@ impl PageSession {
                 .join("; ");
             headers.push(("Cookie".to_owned(), value));
         }
+        if let Some(content_type) = content_type {
+            headers.push(("Content-Type".to_owned(), content_type.to_owned()));
+        }
         let request = rustium_network::Request {
             url: url.to_owned(),
-            method: "GET".to_owned(),
+            method: method.to_owned(),
             headers,
+            body,
         };
         let response = fetcher
             .fetch_with_redirects(&request, rustium_network::RedirectPolicy::default())
@@ -577,7 +726,18 @@ impl PageSession {
             return Ok(None);
         };
         self.focus = Some(node);
-        self.runtime.dispatch_event(node, "click")?;
+        // Host clicks run the same activation behavior as scripted
+        // `.click()` (checkbox/radio state), then dispatch.
+        let allowed = self.runtime.host_click(node)?;
+        if allowed {
+            let tree = self.state.borrow().tree.clone();
+            if is_submit_control(&tree, node)
+                && let Some(form) = form_ancestor(&tree, node)
+            {
+                self.submit_form(form, Some(node), viewport)?;
+                return Ok(Some(node));
+            }
+        }
         self.repaint(viewport)?;
         Ok(Some(node))
     }
@@ -620,8 +780,110 @@ impl PageSession {
         if allowed && editable && apply_edit(&mut self.state.borrow_mut().tree, target, key) {
             self.runtime.dispatch_event(target, "input")?;
         }
+        // Implicit submission: Enter in a text-like input submits
+        // its form (ADR-0056). Textarea Enter already edited above.
+        if allowed && key == "Enter" && editable {
+            let tree = self.state.borrow().tree.clone();
+            let is_textarea = tree
+                .element(target)
+                .is_some_and(|element| element.local_name == "textarea");
+            if !is_textarea && let Some(form) = form_ancestor(&tree, target) {
+                self.submit_form(form, None, viewport)?;
+                return Ok(true);
+            }
+        }
         self.repaint_with_scroll(viewport)?;
         Ok(true)
+    }
+
+    /// Submits `form` (ADR-0056): dispatches `submit` (a prevented
+    /// event cancels), collects successful controls, and navigates
+    /// (GET query replacement or POST urlencoded body).
+    fn submit_form(
+        &mut self,
+        form: NodeId,
+        submitter: Option<NodeId>,
+        viewport: Size,
+    ) -> Result<()> {
+        let allowed = self.runtime.dispatch_event(form, "submit")?;
+        if !allowed {
+            return Ok(());
+        }
+        let tree = self.state.borrow().tree.clone();
+        let method_post = tree
+            .attribute(form, "method")
+            .is_some_and(|value| value.eq_ignore_ascii_case("post"));
+        let pairs = collect_successful_controls(&tree, form, submitter);
+        let encoded = encode_form_pairs(&pairs);
+        let action_attr = tree.attribute(form, "action").map(str::to_owned);
+        let resolved = match (&self.loader, &action_attr) {
+            (Some(cell), Some(action)) => cell.borrow().resolve(action),
+            (Some(_) | None, None) => self.url.clone(),
+            (None, Some(action)) => rustium_security::Origin::parse(action)
+                .ok()
+                .map(|_| action.clone()),
+        };
+        let Some(resolved) = resolved else {
+            self.note_load_error(format!(
+                "form action {action_attr:?} cannot be resolved for submission"
+            ));
+            return Ok(());
+        };
+        if method_post {
+            self.navigate(
+                &resolved,
+                "POST",
+                Some(encoded.into_bytes()),
+                Some("application/x-www-form-urlencoded"),
+                viewport,
+            )
+        } else {
+            let base = resolved
+                .split(['?', '#'])
+                .next()
+                .unwrap_or(&resolved)
+                .to_owned();
+            let target = if encoded.is_empty() {
+                base
+            } else {
+                format!("{base}?{encoded}")
+            };
+            self.navigate(&target, "GET", None, None, viewport)
+        }
+    }
+
+    /// Replaces this session with the document at `url` fetched
+    /// with `method`/`body`, preserving the profile cookie jar.
+    fn navigate(
+        &mut self,
+        url: &str,
+        method: &str,
+        body: Option<Vec<u8>>,
+        content_type: Option<&str>,
+        viewport: Size,
+    ) -> Result<()> {
+        let jar = match &self.loader {
+            Some(cell) => cell.borrow().jar(),
+            None => Arc::new(CookieJar::new(None)),
+        };
+        match Self::fetch_document_with(url, &jar, method, body, content_type) {
+            Ok((final_url, security, html)) => {
+                let mut session =
+                    Self::build(&html, viewport, security, Some((final_url.clone(), jar)))?;
+                session.url = Some(final_url);
+                *self = session;
+            }
+            Err(reason) => {
+                *self = Self::error_page(url, &reason, viewport)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn note_load_error(&mut self, error: String) {
+        if !self.load_errors.contains(&error) {
+            self.load_errors.push(error);
+        }
     }
 
     /// Returns the current display list (for the renderer).
@@ -858,6 +1120,62 @@ mod tests {
         focus_input(&mut session, viewport);
         session.key_at("x", viewport).expect("key");
         assert_eq!(input_value(&session, input), "hi");
+    }
+
+    #[test]
+    fn host_click_toggles_checkbox() {
+        let viewport = Size {
+            width: 300.0,
+            height: 200.0,
+        };
+        let html = "<!DOCTYPE html><html><body>\
+            <input id=\"c\" type=\"checkbox\" \
+            style=\"width: 20px; height: 20px; background-color: #ff0000;\">\
+            </body></html>";
+        let mut session = PageSession::new(html, viewport).expect("session");
+        let input = find_input(&session);
+        let rect = session
+            .page
+            .display_list
+            .hits
+            .rects
+            .iter()
+            .find(|rect| rect.node == input)
+            .copied()
+            .expect("checkbox hit rect");
+        session
+            .click_at(rect.x + 1.0, rect.y + 1.0, viewport)
+            .expect("click");
+        let checked = session
+            .state
+            .borrow()
+            .tree
+            .attribute(input, "checked")
+            .is_some();
+        assert!(checked, "host click must toggle like scripted .click()");
+    }
+
+    #[test]
+    fn enter_in_form_input_navigates_with_encoded_query() {
+        let viewport = Size {
+            width: 300.0,
+            height: 200.0,
+        };
+        // Port 1 refuses, so the submission lands on the error page;
+        // the recorded URL proves collection + encoding + navigation.
+        let html = "<!DOCTYPE html><html><body>\
+            <form action=\"http://127.0.0.1:1/search\" method=\"get\">\
+            <input id=\"q\" name=\"q\" value=\"rust lang&amp;co\" \
+            style=\"width: 200px; height: 20px; background-color: #ff0000;\">\
+            </form></body></html>";
+        let mut session = PageSession::new(html, viewport).expect("session");
+        focus_input(&mut session, viewport);
+        session.key_at("Enter", viewport).expect("enter");
+        let url = session.url().expect("navigated url");
+        assert!(
+            url.starts_with("http://127.0.0.1:1/search?q=rust+lang%26co"),
+            "encoded form URL: {url}"
+        );
     }
 
     #[test]
