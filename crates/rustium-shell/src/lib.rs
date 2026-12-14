@@ -20,10 +20,12 @@
 
 pub mod history;
 pub(crate) mod loader;
+pub mod profile;
 pub mod security;
 pub mod session;
 
 pub use history::NavigationHistory;
+pub use profile::Profile;
 
 use rustium_core::Result;
 use rustium_dom::{NodeKind, Tree};

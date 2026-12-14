@@ -65,6 +65,31 @@ impl NavigationHistory {
             .is_some_and(|index| index + 1 < self.entries.len())
     }
 
+    /// Recorded entries in visit order (persistence, ADR-0058).
+    #[must_use]
+    pub fn entries(&self) -> &[String] {
+        &self.entries
+    }
+
+    /// Current cursor position, if any.
+    #[must_use]
+    pub const fn index(&self) -> Option<usize> {
+        self.index
+    }
+
+    /// Restores a serialized history (ADR-0058). An out-of-range
+    /// index clamps to the last entry; empty entries yield an
+    /// empty history.
+    #[must_use]
+    pub fn restore(entries: Vec<String>, index: Option<usize>) -> Self {
+        let index = if entries.is_empty() {
+            None
+        } else {
+            Some(index.unwrap_or(entries.len() - 1).min(entries.len() - 1))
+        };
+        Self { entries, index }
+    }
+
     /// Moves one step back and returns the URL to load, if any.
     pub fn back(&mut self) -> Option<&str> {
         let index = self.index?;

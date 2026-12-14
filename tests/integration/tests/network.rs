@@ -321,3 +321,33 @@ fn cancel_during_in_flight_response_stops_the_wait() {
     );
     assert_eq!(server.count(), 1);
 }
+
+#[test]
+fn body_read_times_out() {
+    // Raw-socket server: headers + partial body immediately, the
+    // rest after 400 ms. The fetcher's 100 ms per-phase timeout
+    // must abort the body read (ADR-0058).
+    use std::io::{Read, Write};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("local addr").port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut buf = [0u8; 1024];
+        let _ = stream.read(&mut buf);
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nhello")
+            .expect("write head");
+        let _ = stream.flush();
+        thread::sleep(Duration::from_millis(400));
+        let _ = stream.write_all(b"world");
+    });
+    let fetcher = Fetcher::new(FetchPolicy::new(None, false))
+        .expect("fetcher")
+        .with_timeout(Duration::from_millis(100));
+    let error = fetcher
+        .fetch_url(&format!("http://127.0.0.1:{port}/slow"))
+        .unwrap_err();
+    assert!(error.to_string().contains("timed out"), "{error}");
+    let _ = server.join();
+}

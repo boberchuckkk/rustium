@@ -33,7 +33,7 @@ use winit::window::{WindowAttributes, WindowId};
 use rustium_layout::Size;
 use rustium_platform::{WindowHost, WinitWindow};
 use rustium_renderer::GpuRenderer;
-use rustium_shell::{NavigationHistory, PageSession};
+use rustium_shell::{NavigationHistory, PageSession, Profile};
 use rustium_storage::CookieJar;
 
 /// What the window was opened with: a local file or a URL.
@@ -58,14 +58,18 @@ pub fn run(input: &str, width: f32, height: f32) -> Result<(), String> {
         Source::File(input.to_owned())
     };
     let event_loop = EventLoop::new().map_err(|err| format!("creating the event loop: {err}"))?;
+    let profile = Profile::discover();
+    let jar = profile.load_cookie_jar();
+    let history = profile.load_history();
     let mut app = App {
         source,
         requested: Size { width, height },
         window: None,
         renderer: None,
         session: None,
-        jar: Arc::new(CookieJar::new(None)),
-        history: NavigationHistory::new(),
+        profile,
+        jar,
+        history,
         chrome: ChromeState::default(),
         address_buf: String::new(),
         cursor: (0.0, 0.0),
@@ -109,6 +113,8 @@ struct App {
     renderer: Option<GpuRenderer<'static>>,
     /// The live page with its persistent script runtime.
     session: Option<PageSession>,
+    /// On-disk profile (cookies + history, ADR-0058).
+    profile: Profile,
     /// Profile cookie jar shared by every navigation.
     jar: Arc<CookieJar>,
     /// URLs visited, for Alt+←/→ (ADR-0055).
@@ -217,6 +223,16 @@ impl App {
         self.update_title();
     }
 
+    /// Persists cookies + history (best-effort, warned on failure).
+    fn persist(&self) {
+        if let Err(error) = self.profile.save_cookie_jar(&self.jar) {
+            eprintln!("warning: saving cookies: {error}");
+        }
+        if let Err(error) = self.profile.save_history(&self.history) {
+            eprintln!("warning: saving history: {error}");
+        }
+    }
+
     /// Loads a URL into a fresh navigation session (shared jar).
     fn load_url(&mut self, url: &str) {
         let viewport = self.current_viewport();
@@ -232,6 +248,7 @@ impl App {
         }
         self.last_sync = Instant::now();
         self.report_errors_once();
+        self.persist();
         self.update_title();
     }
 
@@ -520,6 +537,7 @@ impl ApplicationHandler for App {
     ) {
         match event {
             WindowEvent::CloseRequested => {
+                self.persist();
                 event_loop.exit();
             }
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -530,7 +548,10 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed {
                     match self.on_key(&event) {
-                        KeyAction::Exit => event_loop.exit(),
+                        KeyAction::Exit => {
+                            self.persist();
+                            event_loop.exit();
+                        }
                         KeyAction::Reload => {
                             self.reload();
                             self.present();

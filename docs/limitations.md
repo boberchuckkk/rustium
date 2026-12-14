@@ -70,8 +70,8 @@ or is absent; nothing below is presented as working.
   timers, `classList`, a static `children` `NodeList`, `insertBefore`,
   `remove`, a small `Event` object with `preventDefault`/
   `stopPropagation`, and a reviewed inline `style` property set.
-  Still absent: `fetch` from scripts, full CSSOM, live collections,
-  mouse event objects, `history` and storage APIs. Script `fetch`
+  Still absent: full CSSOM, live collections, mouse event objects,
+  the JS `history` API and Web Storage APIs. Script `fetch`
   is a synchronous host-backed minimum (GET/POST, `text()`/`json()`,
   `connect-src` checked), and `location` assignment plus anchor
   clicks queue navigations the shell then performs (ADR-0057).
@@ -79,6 +79,9 @@ or is absent; nothing below is presented as working.
   clicks and Enter, with successful-control collection; `<select>`
   values, file inputs and multipart encoding are unsupported, and
   scripted `.click()` on a submit button does not navigate.
+  Cookies and browsing history persist in the on-disk profile
+  (`%LOCALAPPDATA%\Rustium`, ADR-0058; unencrypted plain text);
+  `localStorage`/`sessionStorage` remain absent.
   The v0.1.0 audit is a historical baseline.
 - WASM: wasmi interpreter with fuel; no WASI, no JS `WebAssembly`
   global, no host imports.

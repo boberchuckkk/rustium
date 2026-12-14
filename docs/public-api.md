@@ -43,7 +43,9 @@ the P1 Web APIs. `DisplayList` gained `scroll`, `base_items` and
 (ADR-0051/0052). `PageSession` gained `load_url` and `url` for
 HTTP(S) navigation with redirects and response-header CSP
 (ADR-0053), plus `load_url_with_jar` (shared cookie jar) and
-`load_errors` for subresource loading (ADR-0054). `JsRuntime::new()` now applies a finite default loop
+`load_errors` for subresource loading (ADR-0054), `Profile` for
+on-disk cookies/history persistence (ADR-0058), and
+`Fetcher::with_timeout`/`timeout` (ADR-0058). `JsRuntime::new()` now applies a finite default loop
 budget. The first argument of script event listeners changed from a
 string to an `Event` object (ADR-0039); `event.type` is the migration
 path. See the CHANGELOG compatibility notes.

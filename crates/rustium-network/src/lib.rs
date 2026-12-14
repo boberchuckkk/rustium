@@ -256,6 +256,8 @@ pub struct Fetcher {
     client: Client<hyper_rustls::HttpsConnector<HttpConnector>, Full<Bytes>>,
     policy: FetchPolicy,
     cache: Option<Arc<dyn CacheStore>>,
+    /// Per-phase deadline (request, then body read), ADR-0058.
+    timeout: Duration,
 }
 
 impl fmt::Debug for Fetcher {
@@ -288,7 +290,22 @@ impl Fetcher {
             client,
             policy,
             cache: None,
+            timeout: REQUEST_TIMEOUT,
         })
+    }
+
+    /// Sets the per-phase fetch timeout (request phase and body
+    /// read phase are bounded separately; ADR-0058). Default 10s.
+    #[must_use]
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Current per-phase timeout.
+    #[must_use]
+    pub const fn timeout(&self) -> Duration {
+        self.timeout
     }
 
     fn build_client(
@@ -489,7 +506,7 @@ impl Fetcher {
                 let response = tokio::select! {
                     biased;
                     () = wait_for_cancellation(token) => return Err(FetchError::Cancelled),
-                    result = tokio::time::timeout(REQUEST_TIMEOUT, future) => {
+                    result = tokio::time::timeout(self.timeout, future) => {
                         result
                             .map_err(|_| FetchError::Transport("request timed out".to_owned()))?
                             .map_err(|error| FetchError::Transport(error.to_string()))?
@@ -509,8 +526,10 @@ impl Fetcher {
                 let body = tokio::select! {
                     biased;
                     () = wait_for_cancellation(token) => return Err(FetchError::Cancelled),
-                    result = collect_body(response.into_body()) => {
-                        result.map_err(|error| FetchError::Transport(error.to_string()))?
+                    result = tokio::time::timeout(self.timeout, collect_body(response.into_body())) => {
+                        result
+                            .map_err(|_| FetchError::Transport("body read timed out".to_owned()))?
+                            .map_err(|error| FetchError::Transport(error.to_string()))?
                     }
                 };
                 Ok::<Response, FetchError>(Response {

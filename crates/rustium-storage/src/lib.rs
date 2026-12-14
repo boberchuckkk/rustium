@@ -399,6 +399,19 @@ impl CookieJar {
             .map(|cookies| cookies.len())
             .map_err(|_| Error::Io("cookie jar lock poisoned".to_owned()))
     }
+    /// Snapshot of all currently stored cookies (persistence,
+    /// ADR-0058).
+    ///
+    /// # Errors
+    /// Returns [`Error::Io`] if the lock is poisoned.
+    pub fn snapshot(&self) -> Result<Vec<Cookie>, Error> {
+        let cookies = self
+            .cookies
+            .lock()
+            .map_err(|_| Error::Io("cookie jar lock poisoned".to_owned()))?;
+        Ok(cookies.clone())
+    }
+
     /// Whether no cookies are stored (for tests/diagnostics).
     ///
     /// # Errors
