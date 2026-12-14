@@ -56,6 +56,12 @@ pub struct DomState {
     now_ms: u64,
     timers: Vec<Timer>,
     next_timer_id: u64,
+    /// Final document URL for relative resolution (ADR-0057);
+    /// `None` for HTML-string documents.
+    document_url: Option<String>,
+    /// Navigation queued by `location` assignment or an anchor
+    /// default action, consumed by the shell (ADR-0057).
+    pending_navigation: Option<String>,
 }
 
 impl fmt::Debug for DomState {
@@ -83,6 +89,8 @@ impl DomState {
             now_ms: 0,
             timers: Vec::new(),
             next_timer_id: 1,
+            document_url: None,
+            pending_navigation: None,
         }
     }
 
@@ -564,6 +572,212 @@ fn apply_click_activation(state: &Rc<RefCell<DomState>>, node: NodeId) {
     }
 }
 
+/// One script-initiated fetch (ADR-0057), executed synchronously
+/// by the host callback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchRequest {
+    /// Absolute URL to fetch.
+    pub url: String,
+    /// HTTP method (`GET`/`POST`; others are rejected by the host).
+    pub method: String,
+    /// Request headers (name/value pairs).
+    pub headers: Vec<(String, String)>,
+    /// Request body (`POST` only).
+    pub body: Option<Vec<u8>>,
+}
+
+/// Response data handed back to the script `fetch` shim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchResponseData {
+    /// HTTP status code.
+    pub status: u16,
+    /// Final URL after redirects.
+    pub url: String,
+    /// Response headers (name/value pairs).
+    pub headers: Vec<(String, String)>,
+    /// Response body bytes.
+    pub body: Vec<u8>,
+}
+
+/// Host capability behind script `fetch()` (ADR-0057). The shell
+/// supplies its loader-backed fetcher; tests supply fixtures.
+pub trait FetchHost {
+    /// Performs one fetch. `Err` rejects the script-side promise.
+    ///
+    /// # Errors
+    /// Human-readable failure reason (transport, policy, method).
+    fn fetch(&self, request: &FetchRequest) -> std::result::Result<FetchResponseData, String>;
+}
+
+struct FetchBridge {
+    host: Rc<dyn FetchHost>,
+}
+
+impl HostBridge for FetchBridge {
+    fn call(
+        &self,
+        _target: u64,
+        method: &str,
+        args: &[Value],
+    ) -> std::result::Result<Value, JsError> {
+        if method != "fetchSync" {
+            return Err(JsError::new(format!(
+                "fetch bridge: unknown method {method}"
+            )));
+        }
+        let url = args
+            .first()
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let method_name = args
+            .get(1)
+            .and_then(Value::as_str)
+            .unwrap_or("GET")
+            .to_owned();
+        let body = args
+            .get(2)
+            .and_then(Value::as_str)
+            .map(str::as_bytes)
+            .map(<[u8]>::to_vec);
+        let headers: Vec<(String, String)> = args
+            .get(3)
+            .and_then(|value| match value {
+                Value::Array(pairs) => Some(
+                    pairs
+                        .iter()
+                        .filter_map(|pair| match pair {
+                            Value::Array(pair) if pair.len() == 2 => {
+                                let name = pair[0].as_str()?;
+                                let value = pair[1].as_str()?;
+                                Some((name.to_owned(), value.to_owned()))
+                            }
+                            _ => None,
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let data = self
+            .host
+            .fetch(&FetchRequest {
+                url,
+                method: method_name,
+                headers,
+                body,
+            })
+            .map_err(JsError::new)?;
+        Ok(Value::Array(vec![
+            Value::Number(f64::from(data.status)),
+            Value::String(data.url.clone()),
+            Value::Array(
+                data.headers
+                    .iter()
+                    .map(|(name, value)| {
+                        Value::Array(vec![
+                            Value::String(name.clone()),
+                            Value::String(value.clone()),
+                        ])
+                    })
+                    .collect(),
+            ),
+            Value::String(String::from_utf8_lossy(&data.body).into_owned()),
+        ]))
+    }
+}
+
+const LOCATION_SHIM: &str = r#"
+globalThis.location = {
+  get href() { return __rustiumLocationHref(); },
+  set href(v) { __rustiumLocationNavigate(String(v)); },
+  assign: function (u) { __rustiumLocationNavigate(String(u)); },
+  replace: function (u) { __rustiumLocationNavigate(String(u)); },
+  toString: function () { return __rustiumLocationHref(); }
+};
+if (typeof window !== "undefined") { window.location = globalThis.location; }
+"#;
+
+const FETCH_SHIM: &str = r#"
+globalThis.fetch = function (url, opts) {
+  var o = opts || {};
+  var method = String(o.method || "GET").toUpperCase();
+  var body = (o.body === undefined || o.body === null) ? null : String(o.body);
+  var headers = o.headers || {};
+  var pairs = [];
+  for (var k in headers) { pairs.push([k, String(headers[k])]); }
+  var data;
+  try {
+    data = __rustiumFetchSync(String(url), method, body, pairs);
+  } catch (e) {
+    return Promise.reject(e);
+  }
+  var response = {
+    status: data[0],
+    ok: data[0] >= 200 && data[0] < 300,
+    url: data[1],
+    headers: data[2],
+    text: function () { return Promise.resolve(data[3]); },
+    json: function () { return Promise.resolve(JSON.parse(data[3])); }
+  };
+  return Promise.resolve(response);
+};
+if (typeof window !== "undefined") { window.fetch = globalThis.fetch; }
+"#;
+
+/// Resolves a reference against the document URL (ADR-0057).
+/// Only http(s) results are navigable.
+fn resolve_href(base: Option<&str>, reference: &str) -> Option<String> {
+    let reference = reference.trim();
+    if reference.is_empty() {
+        return base.map(str::to_owned);
+    }
+    if let Some(base) = base
+        && let Ok(base_url) = url::Url::parse(base)
+        && let Ok(joined) = base_url.join(reference)
+    {
+        return match joined.scheme() {
+            "http" | "https" => Some(joined.to_string()),
+            _ => None,
+        };
+    }
+    let parsed = url::Url::parse(reference).ok()?;
+    match parsed.scheme() {
+        "http" | "https" => Some(parsed.to_string()),
+        _ => None,
+    }
+}
+
+/// Resolved URL of the nearest `<a href>` at or above `target`
+/// (anchor default action, ADR-0057), if any.
+fn anchor_navigation(state: &Rc<RefCell<DomState>>, target: NodeId) -> Option<String> {
+    let mut current = Some(target);
+    while let Some(node) = current {
+        let (href, parent, base) = {
+            let borrowed = state.borrow();
+            let is_anchor = borrowed
+                .tree
+                .element(node)
+                .is_some_and(|element| element.local_name == "a");
+            let href = if is_anchor {
+                borrowed.tree.attribute(node, "href").map(str::to_owned)
+            } else {
+                None
+            };
+            (
+                href,
+                borrowed.tree.parent(node),
+                borrowed.document_url.clone(),
+            )
+        };
+        if let Some(href) = href {
+            return resolve_href(base.as_deref(), &href);
+        }
+        current = parent;
+    }
+    None
+}
+
 fn set_attribute(state: &Rc<RefCell<DomState>>, node: NodeId, name: &str, value: &str) {
     let mut state = state.borrow_mut();
     if let Some(element) = state.tree.element_mut(node) {
@@ -632,6 +846,18 @@ impl DomBridge {
                     let id = number_to_id(args.first().and_then(Value::as_number).unwrap_or(0.0));
                     let removed = self.state.borrow_mut().clear_timer(id);
                     return Ok(Value::Bool(removed));
+                }
+                "locationHref" => {
+                    let url = self.state.borrow().document_url.clone().unwrap_or_default();
+                    return Ok(Value::String(url));
+                }
+                "locationNavigate" => {
+                    let target = arg_str(args, 0, "location")?;
+                    let mut state = self.state.borrow_mut();
+                    if let Some(absolute) = resolve_href(state.document_url.as_deref(), &target) {
+                        state.pending_navigation = Some(absolute);
+                    }
+                    return Ok(Value::Undefined);
                 }
                 "getElementById" => {
                     let id = arg_str(args, 0, "getElementById")?;
@@ -1123,6 +1349,10 @@ pub struct ScriptRuntime {
     event_bridge: Rc<RefCell<EventBridge>>,
     #[allow(dead_code)]
     style_bridge: Rc<RefCell<StyleBridge>>,
+    /// Strong reference for the fetch bridge (same `Weak` registry
+    /// lifetime rule as the other bridges).
+    #[allow(dead_code)]
+    fetch_bridge: Option<Rc<RefCell<dyn HostBridge>>>,
     handle: HostHandle,
     class_list_handle: HostHandle,
     node_list_handle: HostHandle,
@@ -1286,6 +1516,9 @@ impl ScriptRuntime {
         runtime.define_event_registrar(handle);
         runtime.define_timer_functions(handle);
         runtime.define_window("window");
+        runtime.define_host_function("__rustiumLocationHref", 0, handle, "locationHref");
+        runtime.define_host_function("__rustiumLocationNavigate", 1, handle, "locationNavigate");
+        runtime.eval(LOCATION_SHIM).map_err(js_to_error)?;
         Ok(Self {
             runtime,
             state,
@@ -1294,6 +1527,7 @@ impl ScriptRuntime {
             node_list_bridge,
             event_bridge,
             style_bridge,
+            fetch_bridge: None,
             handle,
             class_list_handle,
             node_list_handle,
@@ -1309,6 +1543,36 @@ impl ScriptRuntime {
     #[must_use]
     pub const fn state(&self) -> &Rc<RefCell<DomState>> {
         &self.state
+    }
+
+    /// Sets the document URL used to resolve `location` and anchor
+    /// references (ADR-0057).
+    pub fn set_document_url(&mut self, url: Option<String>) {
+        self.state.borrow_mut().document_url = url;
+    }
+
+    /// Takes a navigation queued by a `location` assignment or an
+    /// anchor default action, if any (ADR-0057).
+    pub fn take_pending_navigation(&mut self) -> Option<String> {
+        self.state.borrow_mut().pending_navigation.take()
+    }
+
+    /// Enables script `fetch()` backed by `host` (ADR-0057). The
+    /// host performs requests synchronously; failures reject the
+    /// returned promise.
+    ///
+    /// # Errors
+    /// Returns [`Error::Js`] if the shim cannot be installed.
+    pub fn set_fetch_host(&mut self, host: Rc<dyn FetchHost>) -> Result<()> {
+        let handle = HostHandle::reserve();
+        let bridge: Rc<RefCell<dyn HostBridge>> = Rc::new(RefCell::new(FetchBridge { host }));
+        handle.register_at(&bridge);
+        // Strong keep-alive: the handle registry holds only a Weak.
+        self.fetch_bridge = Some(bridge);
+        self.runtime
+            .define_host_function("__rustiumFetchSync", 4, handle, "fetchSync");
+        self.runtime.eval(FETCH_SHIM).map_err(js_to_error)?;
+        Ok(())
     }
 
     /// Advances the virtual clock by `delta_ms` and fires due timers.
@@ -1375,7 +1639,13 @@ impl ScriptRuntime {
             let click = self.clicks.borrow_mut().pop();
             let Some(click) = click else { break };
             budget -= 1;
-            self.dispatch_event(click.target, &click.type_name)?;
+            let allowed = self.dispatch_event(click.target, &click.type_name)?;
+            if allowed
+                && click.type_name == "click"
+                && let Some(url) = anchor_navigation(&self.state, click.target)
+            {
+                self.state.borrow_mut().pending_navigation = Some(url);
+            }
         }
         if budget == 0 && !self.clicks.borrow().is_empty() {
             self.clicks.borrow_mut().clear();
@@ -1405,7 +1675,11 @@ impl ScriptRuntime {
     /// Returns [`Error::Js`] if a JS listener throws.
     pub fn host_click(&mut self, target: NodeId) -> Result<bool> {
         apply_click_activation(&self.state, target);
-        self.dispatch_event(target, "click")
+        let allowed = self.dispatch_event(target, "click")?;
+        if allowed && let Some(url) = anchor_navigation(&self.state, target) {
+            self.state.borrow_mut().pending_navigation = Some(url);
+        }
+        Ok(allowed)
     }
 
     /// Dispatches a `keydown` event carrying `key` (ADR-0055).
@@ -1960,6 +2234,92 @@ mod tests {
             .expect("registration");
         let target = find_target(&runtime.tree());
         assert!(runtime.dispatch_key_event(target, "a").expect("dispatch"));
+    }
+
+    struct FakeFetchHost;
+
+    impl FetchHost for FakeFetchHost {
+        fn fetch(&self, request: &FetchRequest) -> std::result::Result<FetchResponseData, String> {
+            assert_eq!(request.url, "https://api.example/data");
+            Ok(FetchResponseData {
+                status: 200,
+                url: request.url.clone(),
+                headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+                body: br#"{"msg":"hello"}"#.to_vec(),
+            })
+        }
+    }
+
+    #[test]
+    fn fetch_json_round_trip_through_promise_chain() {
+        let mut runtime = runtime();
+        runtime
+            .set_fetch_host(Rc::new(FakeFetchHost))
+            .expect("fetch host");
+        runtime
+            .execute(
+                "fetch('https://api.example/data')\
+             .then(function (r) { return r.json(); })\
+             .then(function (j) { \
+               document.getElementById('target').textContent = j.msg; \
+             });",
+            )
+            .expect("fetch script");
+        runtime
+            .execute(
+                "if (document.getElementById('target').textContent !== 'hello') \
+                 { throw new Error('fetch json'); }",
+            )
+            .expect("json landed in the DOM");
+    }
+
+    #[test]
+    fn location_href_assignment_queues_resolved_navigation() {
+        let mut runtime = runtime();
+        runtime.set_document_url(Some("https://example.com/a/b.html".to_owned()));
+        runtime.execute("location.href = '/c';").expect("script");
+        assert_eq!(
+            runtime.take_pending_navigation(),
+            Some("https://example.com/c".to_owned())
+        );
+        assert_eq!(runtime.take_pending_navigation(), None);
+    }
+
+    #[test]
+    fn anchor_click_queues_navigation_unless_prevented() {
+        let mut tree = Tree::new();
+        let html = tree.create_element("html", Vec::new());
+        let body = tree.create_element("body", Vec::new());
+        let anchor = tree.create_element(
+            "a",
+            vec![rustium_dom::Attribute {
+                prefix: None,
+                name: "href".to_owned(),
+                value: "/next".to_owned(),
+            }],
+        );
+        tree.append(tree.document(), html);
+        tree.append(html, body);
+        tree.append(body, anchor);
+        let state = Rc::new(RefCell::new(DomState::new(tree)));
+        let mut runtime = ScriptRuntime::new(state).expect("runtime");
+        runtime.set_document_url(Some("https://example.com/dir/page".to_owned()));
+        let allowed = runtime.host_click(anchor).expect("host click");
+        assert!(allowed);
+        assert_eq!(
+            runtime.take_pending_navigation(),
+            Some("https://example.com/next".to_owned())
+        );
+        // Prevented clicks queue nothing.
+        runtime
+            .execute(
+                "document.querySelector('a').addEventListener('click', \
+                 function (e) { e.preventDefault(); });",
+            )
+            .expect("registration");
+        let allowed = runtime.host_click(anchor).expect("host click");
+        assert!(!allowed);
+        assert_eq!(runtime.take_pending_navigation(), None);
     }
 
     #[test]

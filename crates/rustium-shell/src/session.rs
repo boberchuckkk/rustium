@@ -29,8 +29,9 @@ pub struct PageSession {
     script_errors: Vec<String>,
     parse_errors: Vec<String>,
     /// Subresource loader for navigation sessions (ADR-0054);
-    /// `None` for HTML-string sessions.
-    loader: Option<RefCell<crate::loader::Loader>>,
+    /// `None` for HTML-string sessions. Shared with the script
+    /// fetch host (ADR-0057).
+    loader: Option<Rc<RefCell<crate::loader::Loader>>>,
     /// Subresource load failures from the latest repaint.
     load_errors: Vec<String>,
     page: ScriptedPage,
@@ -311,6 +312,7 @@ impl PageSession {
         let mut runtime = ScriptRuntime::with_policy(Rc::clone(&state), security.dom_policy())?;
         let loader = match loader_base {
             Some((base_url, jar)) => {
+                runtime.set_document_url(Some(base_url.clone()));
                 let loader = crate::loader::Loader::new(
                     base_url,
                     security.origin().clone(),
@@ -318,7 +320,11 @@ impl PageSession {
                     jar,
                 )
                 .map_err(rustium_core::Error::Io)?;
-                Some(RefCell::new(loader))
+                let cell = Rc::new(RefCell::new(loader));
+                runtime.set_fetch_host(Rc::new(crate::loader::LoaderFetchHost::new(Rc::clone(
+                    &cell,
+                ))))?;
+                Some(cell)
             }
             None => None,
         };
@@ -404,6 +410,14 @@ impl PageSession {
                 let mut session =
                     Self::build(&html, viewport, security, Some((final_url.clone(), jar)))?;
                 session.url = Some(final_url);
+                // Scripts may queue a navigation during load
+                // (location assignment); follow it like a redirect
+                // chain, bounded (ADR-0057).
+                for _ in 0..5 {
+                    if !session.process_pending_navigation(viewport)? {
+                        break;
+                    }
+                }
                 Ok(session)
             }
             Err(reason) => Self::error_page(url, &reason, viewport),
@@ -538,7 +552,7 @@ impl PageSession {
     /// repaint fails.
     pub fn advance_time(&mut self, delta_ms: u64) -> Result<usize> {
         let fired = self.runtime.advance_time(delta_ms)?;
-        if fired > 0 {
+        if fired > 0 && !self.process_pending_navigation(self.viewport)? {
             self.repaint_with_scroll(self.viewport)?;
         }
         Ok(fired)
@@ -738,6 +752,9 @@ impl PageSession {
                 return Ok(Some(node));
             }
         }
+        if allowed && self.process_pending_navigation(viewport)? {
+            return Ok(Some(node));
+        }
         self.repaint(viewport)?;
         Ok(Some(node))
     }
@@ -791,6 +808,9 @@ impl PageSession {
                 self.submit_form(form, None, viewport)?;
                 return Ok(true);
             }
+        }
+        if self.process_pending_navigation(viewport)? {
+            return Ok(true);
         }
         self.repaint_with_scroll(viewport)?;
         Ok(true)
@@ -850,6 +870,17 @@ impl PageSession {
             };
             self.navigate(&target, "GET", None, None, viewport)
         }
+    }
+
+    /// Consumes a queued script/anchor navigation, if any
+    /// (ADR-0057). Returns whether navigation happened (the
+    /// session was replaced and already painted by `navigate`).
+    fn process_pending_navigation(&mut self, viewport: Size) -> Result<bool> {
+        let Some(url) = self.runtime.take_pending_navigation() else {
+            return Ok(false);
+        };
+        self.navigate(&url, "GET", None, None, viewport)?;
+        Ok(true)
     }
 
     /// Replaces this session with the document at `url` fetched

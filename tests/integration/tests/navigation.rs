@@ -254,6 +254,46 @@ impl Router {
                                                     .as_ref(),
                                             ),
                                         ),
+                                        "/anchorpage" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><body><p><a href=\"/target\">go there</a></p></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/target" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><body><p>arrived</p></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/locpage" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><body><p>before</p><script>location.href = '/target';</script></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/fetchpage" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><body><p id=\"s\">initial</p><script>fetch('/api').then(function (r) { return r.json(); }).then(function (j) { document.getElementById('s').textContent = j.msg; });</script></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/api" => (
+                                            StatusCode::OK,
+                                            vec![(
+                                                "content-type".into(),
+                                                "application/json".into(),
+                                            )],
+                                            Bytes::from_static(br#"{"msg":"from api"}"#.as_ref()),
+                                        ),
                                         _ => (
                                             StatusCode::NOT_FOUND,
                                             vec![],
@@ -442,6 +482,57 @@ fn cookies_round_trip_through_shared_jar() {
             .any(|t| t.contains("cookie: yes")),
         "{:?}",
         page_texts(&whoami)
+    );
+}
+
+#[test]
+fn anchor_click_navigates_to_target() {
+    let server = Router::start();
+    let mut session =
+        PageSession::load_url(&format!("{}/anchorpage", server.base), VIEWPORT).expect("load");
+    let anchor = find_by_tag(&session, "a");
+    click_center(&mut session, anchor);
+    assert_eq!(
+        session.url(),
+        Some(format!("{}/target", server.base).as_str())
+    );
+    assert!(
+        page_texts(&session).iter().any(|t| t.contains("arrived")),
+        "{:?}",
+        page_texts(&session)
+    );
+}
+
+#[test]
+fn location_assignment_during_load_follows_navigation() {
+    let server = Router::start();
+    let session =
+        PageSession::load_url(&format!("{}/locpage", server.base), VIEWPORT).expect("load");
+    assert_eq!(
+        session.url(),
+        Some(format!("{}/target", server.base).as_str())
+    );
+    assert!(
+        page_texts(&session).iter().any(|t| t.contains("arrived")),
+        "{:?}",
+        page_texts(&session)
+    );
+}
+
+#[test]
+fn script_fetch_json_round_trip() {
+    let server = Router::start();
+    let session =
+        PageSession::load_url(&format!("{}/fetchpage", server.base), VIEWPORT).expect("load");
+    assert!(
+        session.script_errors().is_empty(),
+        "{:?}",
+        session.script_errors()
+    );
+    assert!(
+        page_texts(&session).iter().any(|t| t == "from api"),
+        "{:?}",
+        page_texts(&session)
     );
 }
 

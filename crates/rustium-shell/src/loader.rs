@@ -16,6 +16,7 @@
 //! session executes and paints.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -97,9 +98,25 @@ impl Loader {
     /// stored. Redirects are followed by the fetcher; non-2xx
     /// statuses are errors (subresource bodies are not parsed).
     fn fetch(&mut self, absolute_url: &str) -> Result<rustium_network::Response, String> {
+        let response = self.fetch_absolute(absolute_url, "GET", Vec::new(), None)?;
+        if !(200..300).contains(&response.status) {
+            return Err(format!("HTTP {} for {absolute_url}", response.status));
+        }
+        Ok(response)
+    }
+
+    /// Cookie-wired fetch with no status interpretation (script
+    /// `fetch` sees every status, ADR-0057).
+    fn fetch_absolute(
+        &mut self,
+        absolute_url: &str,
+        method: &str,
+        headers: Vec<(String, String)>,
+        body: Option<Vec<u8>>,
+    ) -> Result<rustium_network::Response, String> {
         let origin = Origin::parse(absolute_url)
             .map_err(|error| format!("invalid subresource URL {absolute_url:?}: {error}"))?;
-        let mut headers = Vec::new();
+        let mut headers = headers;
         let cookies = self
             .jar
             .cookies_for(&origin, false)
@@ -114,9 +131,9 @@ impl Loader {
         }
         let request = rustium_network::Request {
             url: absolute_url.to_owned(),
-            method: "GET".to_owned(),
+            method: method.to_owned(),
             headers,
-            body: None,
+            body,
         };
         let response = self
             .fetcher
@@ -125,10 +142,37 @@ impl Loader {
         self.jar
             .store_response(&response, SystemTime::now())
             .map_err(|error| error.to_string())?;
-        if !(200..300).contains(&response.status) {
-            return Err(format!("HTTP {} for {absolute_url}", response.status));
-        }
         Ok(response)
+    }
+
+    /// Script `fetch()` backing (ADR-0057): resolves against the
+    /// document base, enforces `connect-src`, then fetches with
+    /// cookies. Every HTTP status is a successful result.
+    pub(crate) fn fetch_for_script(
+        &mut self,
+        request: &rustium_webapi::FetchRequest,
+    ) -> Result<rustium_webapi::FetchResponseData, String> {
+        let absolute = self.resolve(&request.url).ok_or_else(|| {
+            format!(
+                "fetch URL {:?} cannot be resolved against {}",
+                request.url, self.base_url
+            )
+        })?;
+        if !self.allows(CspDirective::Connect, &absolute) {
+            return Err(format!("blocked by CSP: connect {absolute}"));
+        }
+        let response = self.fetch_absolute(
+            &absolute,
+            &request.method,
+            request.headers.clone(),
+            request.body.clone(),
+        )?;
+        Ok(rustium_webapi::FetchResponseData {
+            status: response.status,
+            url: response.url,
+            headers: response.headers,
+            body: response.body,
+        })
     }
 
     /// Fetches (or returns the cached) text body of an absolute URL.
@@ -291,6 +335,27 @@ fn is_javascript_type(raw: Option<&str>) -> bool {
                     | "module"
             )
         }
+    }
+}
+
+/// `FetchHost` backed by a navigation session's [`Loader`]
+/// (script `fetch()`, ADR-0057).
+pub(crate) struct LoaderFetchHost {
+    loader: Rc<std::cell::RefCell<Loader>>,
+}
+
+impl LoaderFetchHost {
+    pub(crate) fn new(loader: Rc<std::cell::RefCell<Loader>>) -> Self {
+        Self { loader }
+    }
+}
+
+impl rustium_webapi::FetchHost for LoaderFetchHost {
+    fn fetch(
+        &self,
+        request: &rustium_webapi::FetchRequest,
+    ) -> Result<rustium_webapi::FetchResponseData, String> {
+        self.loader.borrow_mut().fetch_for_script(request)
     }
 }
 

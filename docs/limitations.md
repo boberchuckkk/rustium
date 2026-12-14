@@ -71,7 +71,10 @@ or is absent; nothing below is presented as working.
   `remove`, a small `Event` object with `preventDefault`/
   `stopPropagation`, and a reviewed inline `style` property set.
   Still absent: `fetch` from scripts, full CSSOM, live collections,
-  mouse/keyboard event objects, `location`, history and storage APIs.
+  mouse event objects, `history` and storage APIs. Script `fetch`
+  is a synchronous host-backed minimum (GET/POST, `text()`/`json()`,
+  `connect-src` checked), and `location` assignment plus anchor
+  clicks queue navigations the shell then performs (ADR-0057).
   Forms: GET and POST (urlencoded) submission works from host
   clicks and Enter, with successful-control collection; `<select>`
   values, file inputs and multipart encoding are unsupported, and

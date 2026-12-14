@@ -2866,6 +2866,7 @@ dependencies = [
  "rustium-js",
  "rustium-security",
  "rustium-style",
+ "url",
 ]
 
 [[package]]
