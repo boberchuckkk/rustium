@@ -149,8 +149,12 @@ pub fn advance(c: char, font_size: f32) -> f32 {
 /// advances (no kerning, no shaping; see the crate docs).
 #[must_use]
 pub fn measure(text: &str, font_size: f32) -> f32 {
-    let size = sane_size(font_size);
-    text.chars().map(|c| advance(c, size)).sum()
+    let font = font();
+    let scaled = font.scaled(sane_size(font_size));
+    text.chars()
+        .filter(|&c| font.is_covered(c))
+        .map(|c| scaled.h_advance(font.inner.glyph_id(c)))
+        .sum()
 }
 
 /// A rasterized glyph: an axis-aligned coverage buffer and the offset of
@@ -243,6 +247,20 @@ mod tests {
         // Missing glyphs advance zero and never panic.
         assert_eq!(advance('\u{4e2d}', 16.0), 0.0); // CJK not in Go Regular
         assert_eq!(measure("a\u{4e2d}b", 16.0), measure("ab", 16.0));
+    }
+
+    #[test]
+    fn measure_matches_sum_of_advances() {
+        for size in [8.0, 16.0, 23.5] {
+            for text in ["hello world", "Привет", "a\u{05d0}b"] {
+                let expected: f32 = text.chars().map(|c| advance(c, size)).sum();
+                let actual = measure(text, size);
+                assert!(
+                    (actual - expected).abs() < 0.001,
+                    "measure({text:?}, {size}) = {actual}, advance sum = {expected}"
+                );
+            }
+        }
     }
 
     #[test]

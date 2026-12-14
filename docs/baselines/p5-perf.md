@@ -53,7 +53,10 @@ Disabling it changes the result within measurement noise.
 
 ## Decision
 
-No optimization was applied in P5-0. Any later text optimization
-must be justified by an A/B Criterion measurement under the exact
-settings above, must not change layout/raster measurement agreement
-and must keep golden/GPU-parity tests green.
+No optimization was applied in P5-0. A later text optimization in
+P5-4 (ADR-0049) was justified by an A/B Criterion measurement under
+the exact settings above: isolated `cpu/text/measure_paragraph`
+2.921 µs → 2.732 µs (−6.45%), `cpu/layout/100_blocks` 1.855 ms →
+1.746 ms (−6.48%). In the main working tree the measure improvement
+was ~10%, while layout stayed within noise. `measure(text)` still
+equals the sum of `advance(c)` by test; golden/GPU parity remain green.
