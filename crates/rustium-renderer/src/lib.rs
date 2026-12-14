@@ -44,6 +44,35 @@ pub use gpu::{GpuFrame, GpuRenderer};
 /// Version of the `rustium-renderer` crate (equal to the workspace version).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Rasterizes one `DisplayItem::Vector` into image data sized to its
+/// rect, using the shared `rustium-svg` rasterizer (ADR-0051). Both
+/// paint backends blit the result through the image path — the same
+/// CPU-rasterize-then-blit pattern the glyph atlas uses — so vector
+/// output is byte-identical across backends by construction.
+/// Oversized or degenerate rects yield a 1x1 transparent image
+/// (paints nothing) instead of failing the frame.
+pub(crate) fn vector_image(
+    rect: Rect,
+    paths: &[rustium_svg::VectorPath],
+) -> rustium_image::ImageData {
+    let transparent = || {
+        rustium_image::ImageData::from_rgba(1, 1, vec![0, 0, 0, 0])
+            .expect("1x1 RGBA is always valid")
+    };
+    if !rect.w.is_finite() || !rect.h.is_finite() || rect.w <= 0.0 || rect.h <= 0.0 {
+        return transparent();
+    }
+    let width = rect.w.ceil() as u32;
+    let height = rect.h.ceil() as u32;
+    let pixels = rustium_svg::rasterize(paths, width, height, (rect.x, rect.y));
+    if pixels.len() != (u64::from(width) * u64::from(height) * 4) as usize {
+        // Oversized (rasterizer ceiling): paint nothing, loudly
+        // bounded — never a partial buffer.
+        return transparent();
+    }
+    rustium_image::ImageData::from_rgba(width, height, pixels).unwrap_or_else(|_| transparent())
+}
+
 /// The color the canvas is initialized with (browsers paint the initial
 /// containing block white when nothing else is specified).
 const CANVAS_BACKGROUND: (u8, u8, u8) = (255, 255, 255);
@@ -223,6 +252,10 @@ impl Raster {
             match item {
                 DisplayItem::Rect { rect, color } => raster.fill_rect(*rect, *color),
                 DisplayItem::Image { rect, image } => raster.draw_image(*rect, image),
+                DisplayItem::Vector { rect, paths } => {
+                    let image = vector_image(*rect, paths);
+                    raster.draw_image(*rect, &image);
+                }
                 DisplayItem::Text {
                     x,
                     y,

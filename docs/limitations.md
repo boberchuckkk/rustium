@@ -31,8 +31,16 @@ or is absent; nothing below is presented as working.
 
 - GPU compositor requires a wgpu adapter and is byte-identical to the
   software raster for tested display lists; DPR is treated as 1.
-- Images: PNG only, local/base64 data sources; no `srcset`, SVG,
-  animation or automatic network loading.
+- Images: PNG only, local/base64 data sources; no `srcset`,
+  animation or automatic network loading. Inline `<svg>` is a
+  separate minimal subset (below), not an `<img>` format.
+- Inline SVG: owned minimal subset (ADR-0051, ADR-0052) —
+  `rect`/`circle`/`ellipse`/`line`/`polyline`/`polygon`/`path`,
+  solid fill/stroke, transforms, `viewBox`; presentation attributes
+  and inline `style` only (no stylesheet cascade into SVG). Absent:
+  `<text>`, `<image>`, gradients, filters, masks, clips, `<use>`,
+  animation, SVG-in-`<img>`. Skipped constructs are reported in
+  `DisplayList::svg_diagnostics`; edges are hard (no anti-aliasing).
 - No damage tracking or incremental compositing (full re-render).
 
 ## JavaScript and Web APIs

@@ -12,6 +12,7 @@ rustium-css = { workspace = true }
 rustium-dom = { workspace = true }
 rustium-image = { workspace = true }
 rustium-style = { workspace = true }
+rustium-svg = { workspace = true }
 rustium-text = { workspace = true }
 
 [dev-dependencies]

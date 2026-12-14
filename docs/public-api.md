@@ -13,6 +13,7 @@ verifies they stay in lockstep.
 | `rustium-text` | `metrics`, `measure`, `advance`, `collapse_whitespace`, `resolve_visual`, `font` |
 | `rustium-layout` | `DisplayList`, `ScrollContainer`, `DisplayItem`, `Rect`, `Size`, `layout`, `layout_with_images`, `layout_with_hits`, `hit::HitMap`, `a11y::AccessibilityTree` |
 | `rustium-image` | `ImageData`, `decode_png` |
+| `rustium-svg` | `VectorPath`, `Subpath`, `StrokePaint`, `SvgGeometry`, `SvgError`, `intrinsic_size`, `render`, `rasterize`, `clip_paths`, `translate_paths`, `bounds` |
 | `rustium-renderer` | `Raster`, `Raster::paint`, `Raster::try_paint`, `GpuRenderer`, `GpuFrame` |
 | `rustium-platform` | `WindowHost`, `WinitWindow` (feature `winit`) |
 | `rustium-network` | `Fetcher`, `Request`, `Response`, `FetchError`, `FetchPolicy`, `RedirectPolicy`, `CancelToken`, `fetch_with_redirects`, `fetch_with_cancel` |
@@ -37,7 +38,9 @@ box-model fields of `ComputedStyle`, `inset_specified`/`margin_auto`,
 `Fetcher::fetch_with_redirects`, `CancelToken`, `StoragePartition`, and
 the P1 Web APIs. `DisplayList` gained `scroll`, `base_items` and
 `item_owners` plus `scroll_by`/`set_scroll_offset`; `PageSession` gained
-`scroll_at`. `JsRuntime::new()` now applies a finite default loop
+`scroll_at`. `DisplayItem` gained the `Vector` variant and
+`DisplayList` gained `svg_diagnostics` with the SVG subset
+(ADR-0051/0052). `JsRuntime::new()` now applies a finite default loop
 budget. The first argument of script event listeners changed from a
 string to an `Event` object (ADR-0039); `event.type` is the migration
 path. See the CHANGELOG compatibility notes.

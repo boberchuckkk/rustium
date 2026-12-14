@@ -376,7 +376,7 @@ complex-script контента.
 | P5-2 | Scrolling/nested containers, backend-neutral | P5-1 |
 | P5-3 | Conformance report categories + WPT CSS/DOM subset | независимо |
 | P5-4 | Text hot-path optimization (measure caching) | P5-0 profile |
-| P5-5 | SVG design ADR → `rustium-svg` spike | независимо |
+| P5-5 | SVG design ADR → `rustium-svg` spike | независимо (ADR-0051 принят; спайк реализован, итог — ADR-0052) |
 | P5-6 | Standalone crate candidates/incidental fixes | после стабилизации API |
 
 ## 10. Risks and dependencies

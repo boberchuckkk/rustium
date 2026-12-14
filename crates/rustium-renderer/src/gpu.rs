@@ -762,15 +762,22 @@ impl<'window> GpuRenderer<'window> {
         // and image blits; the atlases fill in here).
         let mut instances = Vec::new();
         let mut spans = Vec::new(); // (first_row, last_row) per instance
-        let image_items: Vec<&rustium_image::ImageData> = list
+        // Image-like items in document order. Decoded images are
+        // cloned into the owned list; vector items are rasterized on
+        // the CPU with the shared `rustium-svg` rasterizer (ADR-0051)
+        // — the same rasterize-then-blit pattern glyphs use — so both
+        // backends produce byte-identical pixels for SVG content.
+        let image_items: Vec<rustium_image::ImageData> = list
             .items
             .iter()
             .filter_map(|item| match item {
-                DisplayItem::Image { image, .. } => Some(image),
+                DisplayItem::Image { image, .. } => Some(image.clone()),
+                DisplayItem::Vector { rect, paths } => Some(crate::vector_image(*rect, paths)),
                 _ => None,
             })
             .collect();
-        let placements = self.ensure_image_atlas(&image_items)?;
+        let image_refs: Vec<&rustium_image::ImageData> = image_items.iter().collect();
+        let placements = self.ensure_image_atlas(&image_refs)?;
         let mut image_index = 0usize;
         for item in &list.items {
             match item {
@@ -796,12 +803,12 @@ impl<'window> GpuRenderer<'window> {
                         &mut spans,
                     )?;
                 }
-                DisplayItem::Image { rect, .. } => {
+                DisplayItem::Image { rect, .. } | DisplayItem::Vector { rect, .. } => {
                     let (ax, ay) = placements[image_index];
                     image_index += 1;
                     Self::image_instance(
                         rect,
-                        image_items[image_index - 1],
+                        &image_items[image_index - 1],
                         ax,
                         ay,
                         canvas_w,
@@ -1049,19 +1056,30 @@ impl<'window> GpuRenderer<'window> {
         }
 
         // Shelf packing, rebuilt every frame: correct first, and the
-        // number of images in a document is small. Total area bounds the
-        // chosen square side (doubled for headroom).
+        // number of images in a document is small. The starting square
+        // side comes from the total area and the widest image; if the
+        // shelf layout still does not fit, the side doubles and the
+        // (pure) placement computation retries. Uploads happen only
+        // after a fitting layout is known, so a failed layout can
+        // never half-fill a texture.
         let total: u64 = images
             .iter()
             .map(|image| u64::from(image.width) * u64::from(image.height))
             .sum();
-        let side = (total as f64).sqrt().ceil() as u32 + 4;
+        let widest = images.iter().map(|image| image.width).max().unwrap_or(0);
+        let mut side = ((total as f64).sqrt().ceil() as u32 + 4).max(widest).max(1);
         let max_dimension = self.adapter.limits().max_texture_dimension_2d;
-        if side > max_dimension {
-            return Err(Error::Gpu(format!(
-                "image atlas {side}x{side} exceeds adapter limit {max_dimension}"
-            )));
-        }
+        let placements = loop {
+            if side > max_dimension {
+                return Err(Error::Gpu(format!(
+                    "image atlas {side}x{side} exceeds adapter limit {max_dimension}"
+                )));
+            }
+            match pack_shelf(images, side) {
+                Some(placements) => break placements,
+                None => side = side.saturating_mul(2),
+            }
+        };
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("rustium-image-atlas"),
             size: wgpu::Extent3d {
@@ -1076,18 +1094,7 @@ impl<'window> GpuRenderer<'window> {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let mut placements = Vec::with_capacity(images.len());
-        let (mut shelf_x, mut shelf_y, mut shelf_h) = (0u32, 0u32, 0u32);
-        for image in images {
-            if shelf_x + image.width > side {
-                shelf_x = 0;
-                shelf_y += shelf_h;
-                shelf_h = 0;
-            }
-            if shelf_y + image.height > side {
-                return Err(Error::Gpu("image atlas overflow".to_owned()));
-            }
-            placements.push((shelf_x, shelf_y));
+        for (image, &(shelf_x, shelf_y)) in images.iter().zip(&placements) {
             // `write_texture` requires rows aligned to 256 bytes; pad
             // each row explicitly (never feed uninitialized bytes).
             let row_bytes = image.width as usize * 4;
@@ -1120,8 +1127,6 @@ impl<'window> GpuRenderer<'window> {
                     depth_or_array_layers: 1,
                 },
             );
-            shelf_x += image.width;
-            shelf_h = shelf_h.max(image.height);
         }
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.image_atlas = Some((texture, view));
@@ -1495,6 +1500,33 @@ impl<'window> GpuRenderer<'window> {
     }
 }
 
+/// Pure shelf packing of images into a `side` x `side` square:
+/// returns the `(x, y)` origin of every image in order, or `None`
+/// when the layout does not fit (the caller then doubles `side`).
+/// Keeping this side-effect free guarantees a failed layout never
+/// uploads anything.
+fn pack_shelf(images: &[&rustium_image::ImageData], side: u32) -> Option<Vec<(u32, u32)>> {
+    let mut placements = Vec::with_capacity(images.len());
+    let (mut shelf_x, mut shelf_y, mut shelf_h) = (0u32, 0u32, 0u32);
+    for image in images {
+        if image.width > side || image.height > side {
+            return None;
+        }
+        if shelf_x + image.width > side {
+            shelf_x = 0;
+            shelf_y += shelf_h;
+            shelf_h = 0;
+        }
+        if shelf_y + image.height > side {
+            return None;
+        }
+        placements.push((shelf_x, shelf_y));
+        shelf_x += image.width;
+        shelf_h = shelf_h.max(image.height);
+    }
+    Some(placements)
+}
+
 /// Builds one rect instance with bounds copied verbatim from
 /// [`crate::Raster::fill_rect`] (rounding outward via floor/ceil, clip
 /// to canvas, saturating `as u32`). Instances whose span cannot touch
@@ -1663,6 +1695,25 @@ mod tests {
         let (items, offsets) = bucket_rows(&[], 0);
         assert_eq!(items.len(), 0);
         assert_eq!(offsets, [0]);
+    }
+
+    #[test]
+    fn pack_shelf_rejects_oversized_and_overflowing_layouts() {
+        // Regression: an image wider than the square side must fail
+        // packing (the caller doubles the side) instead of uploading
+        // past the texture edge.
+        let wide =
+            rustium_image::ImageData::from_rgba(120, 80, vec![0; 120 * 80 * 4]).expect("image");
+        let images = [&wide];
+        assert_eq!(pack_shelf(&images, 102), None);
+        assert_eq!(pack_shelf(&images, 120), Some(vec![(0, 0)]));
+        let tall =
+            rustium_image::ImageData::from_rgba(10, 30, vec![0; 10 * 30 * 4]).expect("image");
+        let stack = [&tall, &tall, &tall];
+        // Three 10-wide images fit one 30-wide shelf; at side 29 the
+        // third wraps to a second shelf that does not fit vertically.
+        assert_eq!(pack_shelf(&stack, 29), None);
+        assert_eq!(pack_shelf(&stack, 30), Some(vec![(0, 0), (10, 0), (20, 0)]));
     }
 
     #[test]

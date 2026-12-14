@@ -116,6 +116,16 @@ pub enum DisplayItem {
         /// The decoded RGBA8 image.
         image: rustium_image::ImageData,
     },
+    /// Flattened SVG geometry painted at its rect (P5, ADR-0051).
+    /// Paths are in page coordinates; both backends rasterize them
+    /// with the shared `rustium-svg` rasterizer, so software and GPU
+    /// output stay byte-identical.
+    Vector {
+        /// The `<svg>` viewport rectangle.
+        rect: Rect,
+        /// Flattened paths in page coordinates.
+        paths: Vec<rustium_svg::VectorPath>,
+    },
 }
 
 /// Resolves an `<img src>` into decoded image data. No automatic
@@ -180,6 +190,10 @@ pub struct DisplayList {
     pub base_items: Vec<DisplayItem>,
     /// DOM owner of each base item (parallel to `base_items`).
     pub item_owners: Vec<Option<rustium_dom::NodeId>>,
+    /// Non-fatal SVG diagnostics from `rustium-svg` (skipped shapes or
+    /// elements outside the ADR-0051 subset). Rendering a document
+    /// never fails because of SVG; problems are reported here.
+    pub svg_diagnostics: Vec<String>,
 }
 
 impl DisplayList {
@@ -199,7 +213,9 @@ impl DisplayList {
                 .skip(container.item_start)
             {
                 match item {
-                    DisplayItem::Rect { rect, .. } | DisplayItem::Image { rect, .. } => {
+                    DisplayItem::Rect { rect, .. }
+                    | DisplayItem::Image { rect, .. }
+                    | DisplayItem::Vector { rect, .. } => {
                         rect.x += dx;
                         rect.y += dy;
                     }
@@ -207,6 +223,9 @@ impl DisplayList {
                         *x += dx;
                         *y += dy;
                     }
+                }
+                if let DisplayItem::Vector { paths, .. } = item {
+                    rustium_svg::translate_paths(paths, dx, dy);
                 }
             }
         }
@@ -230,6 +249,18 @@ impl DisplayList {
                 (DisplayItem::Image { rect, image }, Some(clip)) => {
                     let rect = intersect_rect(rect, clip);
                     (rect.w > 0.0 && rect.h > 0.0).then_some(DisplayItem::Image { rect, image })
+                }
+                (DisplayItem::Vector { rect, mut paths }, Some(clip)) => {
+                    rustium_svg::clip_paths(
+                        &mut paths,
+                        rustium_svg::ClipRect {
+                            x: clip.x,
+                            y: clip.y,
+                            w: clip.w,
+                            h: clip.h,
+                        },
+                    );
+                    (!paths.is_empty()).then_some(DisplayItem::Vector { rect, paths })
                 }
                 (
                     DisplayItem::Text {
@@ -362,6 +393,7 @@ pub fn layout_with_images(
         scroll_containers: Vec::new(),
         images: resolver,
         image_errors: errors,
+        svg_diagnostics: Vec::new(),
     };
     let width = viewport.width.max(0.0);
     // Lay out the document's element children as stacked blocks; missing
@@ -391,6 +423,7 @@ pub fn layout_with_images(
         scroll: builder.scroll_containers,
         base_items: builder.items,
         item_owners: builder.owners,
+        svg_diagnostics: builder.svg_diagnostics,
     };
     list.refresh_visible();
     list
@@ -419,6 +452,7 @@ pub fn layout_with_hits(
         scroll_containers: Vec::new(),
         images: resolver,
         image_errors: errors,
+        svg_diagnostics: Vec::new(),
     };
     let width = viewport.width.max(0.0);
     let mut y = 0.0;
@@ -446,6 +480,7 @@ pub fn layout_with_hits(
         scroll: builder.scroll_containers,
         base_items: builder.items,
         item_owners: builder.owners,
+        svg_diagnostics: builder.svg_diagnostics,
     };
     list.refresh_visible();
     let returned = list.hits.clone();
@@ -529,6 +564,8 @@ struct ListBuilder<'a> {
     images: &'a dyn ImageResolver,
     /// Sink for unresolvable image sources.
     image_errors: &'a mut Vec<ImageError>,
+    /// Accumulated SVG diagnostics (ADR-0051).
+    svg_diagnostics: Vec<String>,
 }
 
 impl ListBuilder<'_> {
@@ -674,7 +711,9 @@ impl ListBuilder<'_> {
             let mut max_y = f32::NEG_INFINITY;
             for item in self.items.iter().take(end).skip(start) {
                 match item {
-                    DisplayItem::Rect { rect, .. } | DisplayItem::Image { rect, .. } => {
+                    DisplayItem::Rect { rect, .. }
+                    | DisplayItem::Image { rect, .. }
+                    | DisplayItem::Vector { rect, .. } => {
                         min_x = min_x.min(rect.x);
                         min_y = min_y.min(rect.y);
                         max_x = max_x.max(rect.x + rect.w);
@@ -738,6 +777,44 @@ impl ListBuilder<'_> {
     ) -> f32 {
         let style = self.style(node).clone();
         self.current_owner = Some(node);
+        // `<svg>` is a replaced element painted from flattened vector
+        // geometry (ADR-0051). Its children are never laid out as boxes;
+        // unsupported content is reported in `svg_diagnostics`, and a
+        // rejected element still occupies its replaced box.
+        if self.tree.element(node).is_some_and(|element| {
+            element.namespace == rustium_dom::Namespace::Svg && element.local_name == "svg"
+        }) {
+            let (width, height) =
+                rustium_svg::intrinsic_size(self.tree, node, style.width, style.height);
+            let margin = style.margin;
+            let border = style.border_width;
+            let mut x = parent_x + margin.left + border + style.padding.left;
+            let mut y = parent_y + margin.top + border + style.padding.top;
+            if style.position == rustium_style::Position::Relative {
+                x += style.inset.left - style.inset.right;
+                y += style.inset.top - style.inset.bottom;
+            }
+            let rect = Rect {
+                x,
+                y,
+                w: width,
+                h: height,
+            };
+            match rustium_svg::render(self.tree, node, width, height) {
+                Ok(mut geometry) => {
+                    let diagnostics = std::mem::take(&mut geometry.diagnostics);
+                    self.svg_diagnostics.extend(diagnostics);
+                    let mut paths = geometry.paths;
+                    rustium_svg::translate_paths(&mut paths, x, y);
+                    self.items.push(DisplayItem::Vector { rect, paths });
+                    self.owners.push(Some(node));
+                }
+                Err(error) => self.svg_diagnostics.push(error.to_string()),
+            }
+            let bottom = y + rect.h + style.padding.bottom + border + margin.bottom;
+            self.bottom = self.bottom.max(bottom);
+            return bottom;
+        }
         // `<img>` is a replaced element: paint its intrinsic pixels and
         // stop (no children are laid out). A failure is reported, never
         // replaced with a silent placeholder (ADR-0017).
@@ -1112,6 +1189,7 @@ impl ListBuilder<'_> {
             scroll_containers: Vec::new(),
             images: self.images,
             image_errors: &mut Vec::new(),
+            svg_diagnostics: Vec::new(),
         };
         scratch.layout_block(node, 0.0, 0.0, avail_width);
         let mut width = 0.0_f32;
@@ -1134,7 +1212,7 @@ impl ListBuilder<'_> {
                     width = width.max(x + measure(text, *font_size));
                     height = height.max(y + metrics(*font_size).line_height());
                 }
-                DisplayItem::Image { rect, .. } => {
+                DisplayItem::Image { rect, .. } | DisplayItem::Vector { rect, .. } => {
                     width = width.max(rect.x + rect.w);
                     height = height.max(rect.y + rect.h);
                 }
@@ -1336,6 +1414,18 @@ impl ListBuilder<'_> {
                     let rect = intersect_rect(rect, clip);
                     (rect.w > 0.0 && rect.h > 0.0).then_some(DisplayItem::Image { rect, image })
                 }
+                DisplayItem::Vector { rect, mut paths } => {
+                    rustium_svg::clip_paths(
+                        &mut paths,
+                        rustium_svg::ClipRect {
+                            x: clip.x,
+                            y: clip.y,
+                            w: clip.w,
+                            h: clip.h,
+                        },
+                    );
+                    (!paths.is_empty()).then_some(DisplayItem::Vector { rect, paths })
+                }
                 DisplayItem::Text {
                     x,
                     y,
@@ -1430,13 +1520,14 @@ impl ListBuilder<'_> {
                     match child_style.display {
                         Display::None => {}
                         Display::Inline => {
-                            if self
-                                .tree
-                                .element(child)
-                                .is_some_and(|element| element.local_name == "img")
-                            {
-                                // Replaced inline element: break the
-                                // line and lay it out in place.
+                            if self.tree.element(child).is_some_and(|element| {
+                                element.local_name == "img"
+                                    || (element.namespace == rustium_dom::Namespace::Svg
+                                        && element.local_name == "svg")
+                            }) {
+                                // Replaced inline element (`<img>` or
+                                // `<svg>`, ADR-0051): break the line and
+                                // lay it out in place.
                                 pieces.push(InlinePiece::Block(child));
                             } else {
                                 self.collect_inline_children(
@@ -1667,7 +1758,9 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 DisplayItem::Text { text, .. } => Some(text.clone()),
-                DisplayItem::Rect { .. } | DisplayItem::Image { .. } => None,
+                DisplayItem::Rect { .. }
+                | DisplayItem::Image { .. }
+                | DisplayItem::Vector { .. } => None,
             })
             .collect()
     }
@@ -1677,7 +1770,9 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 DisplayItem::Text { x, y, text, .. } => Some((text.clone(), *x, *y)),
-                DisplayItem::Rect { .. } | DisplayItem::Image { .. } => None,
+                DisplayItem::Rect { .. }
+                | DisplayItem::Image { .. }
+                | DisplayItem::Vector { .. } => None,
             })
             .collect()
     }
@@ -2121,7 +2216,9 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 DisplayItem::Rect { rect, color } => Some((*rect, *color)),
-                DisplayItem::Text { .. } | DisplayItem::Image { .. } => None,
+                DisplayItem::Text { .. }
+                | DisplayItem::Image { .. }
+                | DisplayItem::Vector { .. } => None,
             })
             .collect()
     }
@@ -2161,7 +2258,9 @@ mod tests {
                     font_size,
                     ..
                 } => Some((text.clone(), *color, *font_size)),
-                DisplayItem::Rect { .. } | DisplayItem::Image { .. } => None,
+                DisplayItem::Rect { .. }
+                | DisplayItem::Image { .. }
+                | DisplayItem::Vector { .. } => None,
             })
             .collect();
         let red = Color {
@@ -2188,7 +2287,9 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 DisplayItem::Text { y, .. } => Some(*y),
-                DisplayItem::Rect { .. } | DisplayItem::Image { .. } => None,
+                DisplayItem::Rect { .. }
+                | DisplayItem::Image { .. }
+                | DisplayItem::Vector { .. } => None,
             })
             .collect();
         assert!(ys.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.001));
@@ -2210,7 +2311,9 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 DisplayItem::Text { y, .. } => Some(*y),
-                DisplayItem::Rect { .. } | DisplayItem::Image { .. } => None,
+                DisplayItem::Rect { .. }
+                | DisplayItem::Image { .. }
+                | DisplayItem::Vector { .. } => None,
             })
             .collect();
         assert_eq!(ys.len(), 1);
@@ -2229,7 +2332,9 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 DisplayItem::Text { y, .. } => Some(*y),
-                DisplayItem::Rect { .. } | DisplayItem::Image { .. } => None,
+                DisplayItem::Rect { .. }
+                | DisplayItem::Image { .. }
+                | DisplayItem::Vector { .. } => None,
             })
             .collect();
         assert!(ys[0] < ys[2]);
@@ -2321,7 +2426,9 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 DisplayItem::Text { y, .. } => Some(*y),
-                DisplayItem::Rect { .. } | DisplayItem::Image { .. } => None,
+                DisplayItem::Rect { .. }
+                | DisplayItem::Image { .. }
+                | DisplayItem::Vector { .. } => None,
             })
             .collect();
         assert_eq!(ys.len(), 2);

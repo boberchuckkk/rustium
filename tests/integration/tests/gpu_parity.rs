@@ -197,3 +197,42 @@ fn gpu_parity_image_blits() {
     let software = Raster::paint(&list, viewport);
     assert_eq!(frame.pixels, software.pixels(), "image GPU/software parity");
 }
+
+#[test]
+#[ignore = "requires a wgpu adapter; run with --ignored"]
+fn gpu_parity_svg() {
+    // Inline SVG (fill rect, stroked circle, path, viewBox scaling)
+    // must paint byte-identical on both backends (ADR-0051).
+    let html = "<!DOCTYPE html><html><body>\
+        <p>before</p>\
+        <svg width=\"120\" height=\"80\" viewBox=\"0 0 60 40\">\
+        <rect x=\"2\" y=\"2\" width=\"20\" height=\"12\" fill=\"red\"/>\
+        <circle cx=\"45\" cy=\"20\" r=\"8\" fill=\"none\" stroke=\"blue\" stroke-width=\"2\"/>\
+        <path d=\"M5 30 L25 30 L15 38 Z\" fill=\"green\" opacity=\"0.8\"/>\
+        </svg><p>after</p></body></html>";
+    let viewport = Size {
+        width: 200.0,
+        height: 150.0,
+    };
+    let parsed = parse_document(html).expect("parse");
+    let sheets = stylesheets_from_document(&parsed);
+    let styles = recalc(&parsed.tree, &sheets);
+    let list = rustium_layout::layout(&parsed.tree, &styles, viewport);
+    assert!(
+        list.svg_diagnostics.is_empty(),
+        "{:?}",
+        list.svg_diagnostics
+    );
+    assert!(
+        list.items
+            .iter()
+            .any(|item| matches!(item, DisplayItem::Vector { .. })),
+        "the SVG must reach the display list as vector geometry"
+    );
+    let mut gpu = GpuRenderer::headless().expect("GPU adapter available");
+    let frame = gpu.paint(&list, viewport).expect("gpu paint");
+    let software = Raster::paint(&list, viewport);
+    assert_eq!(frame.width, software.width());
+    assert_eq!(frame.height, software.height());
+    assert_eq!(frame.pixels, software.pixels(), "SVG GPU/software parity");
+}

@@ -2721,6 +2721,7 @@ dependencies = [
  "rustium-html",
  "rustium-image",
  "rustium-style",
+ "rustium-svg",
  "rustium-text",
 ]
 
@@ -2757,6 +2758,7 @@ dependencies = [
  "rustium-image",
  "rustium-layout",
  "rustium-platform",
+ "rustium-svg",
  "rustium-text",
  "wgpu",
 ]
@@ -2802,6 +2804,15 @@ dependencies = [
  "rustium-core",
  "rustium-css",
  "rustium-dom",
+]
+
+[[package]]
+name = "rustium-svg"
+version = "0.1.0"
+dependencies = [
+ "rustium-css",
+ "rustium-dom",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -51,6 +51,7 @@ and a clear API surface. Crates are versioned in lockstep with the workspace.
 | `rustium-security`    | Origin model, CSP hooks, sandbox boundaries                               | implemented (Phase 7 origin + fetch PEP; Phase 8 CSP PEP and shared origin parser, ADR-0014) |
 | `rustium-platform`    | OS abstraction: threads, timers, filesystem, windowing traits             | implemented (Phase 5: `WindowHost` window boundary trait; winit implementation behind the `winit` feature — ADR-0010) |
 | `rustium-image`       | PNG decoding into neutral RGBA8 image data                                 | implemented (Phase 9: ADR-0017; local/data sources only) |
+| `rustium-svg`         | Minimal SVG subset: flattened vector geometry + shared CPU rasterizer    | implemented (P5 spike: ADR-0051/0052; shapes/path/viewBox, no text/gradients/use) |
 | `rustium-js`          | Script runtime behind an abstraction layer: lifecycle, value bridge, host objects | implemented (Phase 6: Boa 0.22, zero unsafe, ADR-0012) |
 | `rustium-wasm`        | Sandboxed WebAssembly computation (wasmi, no WASI)                                 | implemented (Phase 9, ADR-0029) |
 | `rustium-webapi`      | Script-visible window/document/element/event subset over the DOM                | implemented (Phase 6 DOM bridge + events; Phase 9 querySelector, ADR-0022) |

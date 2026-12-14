@@ -17,6 +17,7 @@ members = [
     "crates/rustium-shell",
     "crates/rustium-storage",
     "crates/rustium-style",
+    "crates/rustium-svg",
     "crates/rustium-text",
     "crates/rustium-wasm",
     "crates/rustium-webapi",
@@ -60,6 +61,7 @@ rustium-security = { version = "0.1.0", path = "crates/rustium-security" }
 rustium-shell = { version = "0.1.0", path = "crates/rustium-shell" }
 rustium-storage = { version = "0.1.0", path = "crates/rustium-storage" }
 rustium-style = { version = "0.1.0", path = "crates/rustium-style" }
+rustium-svg = { version = "0.1.0", path = "crates/rustium-svg" }
 rustium-text = { version = "0.1.0", path = "crates/rustium-text" }
 rustium-wasm = { version = "0.1.0", path = "crates/rustium-wasm" }
 rustium-webapi = { version = "0.1.0", path = "crates/rustium-webapi" }

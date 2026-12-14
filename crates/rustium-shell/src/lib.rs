@@ -620,7 +620,8 @@ mod tests {
             .filter_map(|item| match item {
                 rustium_layout::DisplayItem::Text { text, x, .. } => Some((text.clone(), *x)),
                 rustium_layout::DisplayItem::Rect { .. }
-                | rustium_layout::DisplayItem::Image { .. } => None,
+                | rustium_layout::DisplayItem::Image { .. }
+                | rustium_layout::DisplayItem::Vector { .. } => None,
             })
             .collect();
         assert_eq!(positions.len(), 2);
@@ -650,7 +651,8 @@ mod tests {
                     Some((text.clone(), *x, *y))
                 }
                 rustium_layout::DisplayItem::Rect { .. }
-                | rustium_layout::DisplayItem::Image { .. } => None,
+                | rustium_layout::DisplayItem::Image { .. }
+                | rustium_layout::DisplayItem::Vector { .. } => None,
             })
             .collect();
         assert_eq!(positions.len(), 3);

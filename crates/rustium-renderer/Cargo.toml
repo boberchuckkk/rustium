@@ -11,6 +11,7 @@ rustium-core = { workspace = true }
 rustium-image = { workspace = true }
 rustium-layout = { workspace = true }
 rustium-platform = { workspace = true }
+rustium-svg = { workspace = true }
 rustium-text = { workspace = true }
 png = { workspace = true }
 # GPU compositor and presentation (ADR-0010). `rustium-platform` is the

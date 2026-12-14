@@ -60,7 +60,9 @@ pub fn build_hit_map_from_owners(
         }
         let Some(node) = last_owner else { continue };
         match item {
-            DisplayItem::Rect { rect, .. } | DisplayItem::Image { rect, .. } => {
+            DisplayItem::Rect { rect, .. }
+            | DisplayItem::Image { rect, .. }
+            | DisplayItem::Vector { rect, .. } => {
                 map.rects.push(HitRect {
                     node,
                     x: rect.x,

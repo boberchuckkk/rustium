@@ -342,6 +342,76 @@ fn bench_mutation_reparse(c: &mut Criterion) {
     });
 }
 
+/// SVG subset pipeline (ADR-0051): end-to-end render, layout and
+/// software paint of a document whose body is one `<svg>` with 100
+/// rects, 20 stroked circles and 5 cubic paths.
+fn bench_svg(c: &mut Criterion) {
+    use std::fmt::Write as _;
+
+    let mut shapes = String::new();
+    for i in 0..100 {
+        let x = (i % 10) * 40;
+        let y = (i / 10) * 30;
+        let _ = write!(
+            shapes,
+            "<rect x=\"{}\" y=\"{}\" width=\"30\" height=\"20\" fill=\"#3366cc\" opacity=\"0.75\"/>",
+            x + 2,
+            y + 2
+        );
+    }
+    for i in 0..20 {
+        let _ = write!(
+            shapes,
+            "<circle cx=\"{}\" cy=\"{}\" r=\"9\" fill=\"none\" stroke=\"black\" stroke-width=\"1.5\"/>",
+            20 + i * 18,
+            310
+        );
+    }
+    for i in 0..5 {
+        let _ = write!(
+            shapes,
+            "<path d=\"M{} 330 C {} 350, {} 310, {} 340\" fill=\"none\" stroke=\"red\"/>",
+            10 + i * 80,
+            40 + i * 80,
+            70 + i * 80,
+            90 + i * 80
+        );
+    }
+    let html = format!(
+        "<!DOCTYPE html><html><body><svg width=\"420\" height=\"360\">{shapes}</svg></body></html>"
+    );
+    let viewport = rustium_layout::Size {
+        width: 480.0,
+        height: 400.0,
+    };
+
+    c.bench_function("svg/full_pipeline", |b| {
+        b.iter(|| {
+            let page = rustium_shell::render_page(black_box(&html), viewport).expect("render");
+            black_box(page.png.len());
+        });
+    });
+
+    let parsed = rustium_html::parse_document(&html).expect("parse");
+    let sheets = rustium_html::stylesheets_from_document(&parsed);
+    let styles = rustium_style::recalc(&parsed.tree, &sheets);
+    c.bench_function("svg/layout", |b| {
+        b.iter(|| {
+            let list =
+                rustium_layout::layout(black_box(&parsed.tree), black_box(&styles), viewport);
+            black_box(list.items.len());
+        });
+    });
+
+    let list = rustium_layout::layout(&parsed.tree, &styles, viewport);
+    c.bench_function("svg/paint", |b| {
+        b.iter(|| {
+            let raster = rustium_renderer::Raster::paint(black_box(&list), viewport);
+            black_box(raster.width());
+        });
+    });
+}
+
 criterion_group!(
     benches,
     bench_full_pipeline,
@@ -350,6 +420,7 @@ criterion_group!(
     bench_flex_layout,
     bench_text,
     bench_fragments,
-    bench_mutation_reparse
+    bench_mutation_reparse,
+    bench_svg
 );
 criterion_main!(benches);
