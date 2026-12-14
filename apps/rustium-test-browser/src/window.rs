@@ -9,13 +9,14 @@
 //! `GpuRenderer::present` per frame. Input events go through one
 //! persistent `PageSession` so script listeners are not re-registered.
 //!
-//! Documented limitations (ADR-0010/0027): DPR is treated as 1, content
-//! taller than the window is not scrolled, images are not loaded in
-//! this path (use the `script` command for image pages).
+//! Documented limitations (ADR-0010/0027/0048): DPR is treated as 1,
+//! mouse-wheel scrolling only moves `overflow: auto|scroll` containers
+//! (the document itself is not a scroll container yet), and images are
+//! not loaded in this path (use the `script` command for image pages).
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{WindowAttributes, WindowId};
 
@@ -213,6 +214,29 @@ impl ApplicationHandler for App {
             } => {
                 self.click();
                 self.present();
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let (delta_x, delta_y) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x * 16.0, y * 16.0),
+                    MouseScrollDelta::PixelDelta(position) => {
+                        #[allow(clippy::cast_possible_truncation)]
+                        let (x, y) = (position.x as f32, position.y as f32);
+                        (x, y)
+                    }
+                };
+                if let Some(session) = self.session.as_mut() {
+                    match session.scroll_at(
+                        self.cursor.0,
+                        self.cursor.1,
+                        delta_x,
+                        delta_y,
+                        self.requested,
+                    ) {
+                        Ok(true) => self.present(),
+                        Ok(false) => {}
+                        Err(err) => Self::fail(&format!("scrolling: {err}")),
+                    }
+                }
             }
             WindowEvent::RedrawRequested => {
                 self.present();

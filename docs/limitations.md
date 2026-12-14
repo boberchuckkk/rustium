@@ -21,6 +21,9 @@ or is absent; nothing below is presented as working.
   `position: fixed|sticky`. Text clipping under `overflow` is
   approximate; auto height with both `top` and `bottom` uses content
   height; mixed `auto`/length margin shorthands are ignored.
+  `overflow: auto|scroll` scrolls via display-list offsets with nested
+  containers and hit testing (ADR-0048); scrollbars, document-root
+  scrolling and scroll propagation are still absent.
 - Text: embedded Go Regular; no shaping/kerning, no complex scripts,
   no UAX #14 line breaking, no `vertical-align`.
 

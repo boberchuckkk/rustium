@@ -11,7 +11,7 @@ verifies they stay in lockstep.
 | `rustium-html` | `parse_document`, `parse_fragment`, `stylesheets_from_document`, `ParsedDocument`, `ParsedFragment` |
 | `rustium-style` | `ComputedStyle`, `StyleTree`, `Display`, `BoxSizing`, `recalc`, `selector_matches` |
 | `rustium-text` | `metrics`, `measure`, `advance`, `collapse_whitespace`, `resolve_visual`, `font` |
-| `rustium-layout` | `DisplayList`, `DisplayItem`, `Rect`, `Size`, `layout`, `layout_with_images`, `layout_with_hits`, `hit::HitMap`, `a11y::AccessibilityTree` |
+| `rustium-layout` | `DisplayList`, `ScrollContainer`, `DisplayItem`, `Rect`, `Size`, `layout`, `layout_with_images`, `layout_with_hits`, `hit::HitMap`, `a11y::AccessibilityTree` |
 | `rustium-image` | `ImageData`, `decode_png` |
 | `rustium-renderer` | `Raster`, `Raster::paint`, `Raster::try_paint`, `GpuRenderer`, `GpuFrame` |
 | `rustium-platform` | `WindowHost`, `WinitWindow` (feature `winit`) |
@@ -35,7 +35,9 @@ box-model fields of `ComputedStyle`, `inset_specified`/`margin_auto`,
 `JsLimits`/`JsRuntime::with_limits`, `DocumentSecurity` with the
 `*_with_security` rendering entry points, and `RedirectPolicy` with
 `Fetcher::fetch_with_redirects`, `CancelToken`, `StoragePartition`, and
-the P1 Web APIs. `JsRuntime::new()` now applies a finite default loop
+the P1 Web APIs. `DisplayList` gained `scroll`, `base_items` and
+`item_owners` plus `scroll_by`/`set_scroll_offset`; `PageSession` gained
+`scroll_at`. `JsRuntime::new()` now applies a finite default loop
 budget. The first argument of script event listeners changed from a
 string to an `Event` object (ADR-0039); `event.type` is the migration
 path. See the CHANGELOG compatibility notes.

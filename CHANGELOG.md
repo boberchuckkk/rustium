@@ -32,6 +32,9 @@ Keep a Changelog; versions follow Semantic Versioning.
 - Conformance rerun recorded in `docs/baselines/p3.md`: 1842 pass /
   117 fail / 8 skip, with no baseline raise because the sampled
   failures are upstream parser gaps.
+- Absolute positioning with containing blocks, document-order paint
+  order and hit testing (ADR-0047); backend-neutral nested scrolling
+  with wheel input in the diagnostic window (ADR-0048).
 - P4 measurements in `docs/baselines/p4.md`; no optimization performed.
   ADR-0046 defers extensions and the JS WebAssembly API, keeps wasmi
   without JIT, and records Android as untested/unsupported.

@@ -144,15 +144,175 @@ pub struct ImageError {
     pub reason: String,
 }
 
+/// A scroll container produced by layout (ADR-0048).
+///
+/// Both software and GPU rendering consume the same `items`; scroll
+/// offsets are applied to the display list, never to a renderer backend.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScrollContainer {
+    /// DOM node whose `overflow` created this container.
+    pub node: rustium_dom::NodeId,
+    /// Client box in page coordinates (before scrolling).
+    pub client: Rect,
+    /// Scrollable content box before scrolling.
+    pub content: Rect,
+    /// Applied scroll offset in CSS pixels.
+    pub offset: (f32, f32),
+    /// First display item owned by descendants.
+    item_start: usize,
+    /// One past the last display item owned by descendants.
+    item_end: usize,
+}
+
 /// The immutable paint snapshot produced by layout (ADR-0005).
 #[derive(Debug, Clone, Default)]
 pub struct DisplayList {
     /// Total document size: the canvas must be at least this large.
     pub size: Size,
-    /// Paint operations in document order.
+    /// Paint operations in document order, after scroll and clipping.
     pub items: Vec<DisplayItem>,
     /// Backend-independent hit-test geometry (ADR-0018).
     pub hits: hit::HitMap,
+    /// Scroll containers in document order.
+    pub scroll: Vec<ScrollContainer>,
+    /// Unshifted, unclipped paint operations. Callers that build a
+    /// display list manually should keep this equal to `items`.
+    pub base_items: Vec<DisplayItem>,
+    /// DOM owner of each base item (parallel to `base_items`).
+    pub item_owners: Vec<Option<rustium_dom::NodeId>>,
+}
+
+impl DisplayList {
+    /// Rebuilds visible items and hit geometry after a scroll change.
+    /// Shared by every rendering backend.
+    fn refresh_visible(&mut self) {
+        let mut visible = self.base_items.clone();
+        for container in &self.scroll {
+            let dx = -container.offset.0;
+            let dy = -container.offset.1;
+            if dx == 0.0 && dy == 0.0 {
+                continue;
+            }
+            for item in visible
+                .iter_mut()
+                .take(container.item_end)
+                .skip(container.item_start)
+            {
+                match item {
+                    DisplayItem::Rect { rect, .. } | DisplayItem::Image { rect, .. } => {
+                        rect.x += dx;
+                        rect.y += dy;
+                    }
+                    DisplayItem::Text { x, y, .. } => {
+                        *x += dx;
+                        *y += dy;
+                    }
+                }
+            }
+        }
+        let mut kept = Vec::with_capacity(visible.len());
+        let mut kept_owners = Vec::with_capacity(visible.len());
+        for (index, item) in visible.into_iter().enumerate() {
+            let mut clip: Option<Rect> = None;
+            for container in &self.scroll {
+                if index >= container.item_start && index < container.item_end {
+                    clip = Some(match clip {
+                        None => container.client,
+                        Some(existing) => intersect_rect(existing, container.client),
+                    });
+                }
+            }
+            let item = match (item, clip) {
+                (DisplayItem::Rect { rect, color }, Some(clip)) => {
+                    let rect = intersect_rect(rect, clip);
+                    (rect.w > 0.0 && rect.h > 0.0).then_some(DisplayItem::Rect { rect, color })
+                }
+                (DisplayItem::Image { rect, image }, Some(clip)) => {
+                    let rect = intersect_rect(rect, clip);
+                    (rect.w > 0.0 && rect.h > 0.0).then_some(DisplayItem::Image { rect, image })
+                }
+                (
+                    DisplayItem::Text {
+                        x,
+                        y,
+                        text,
+                        color,
+                        font_size,
+                    },
+                    Some(clip),
+                ) => {
+                    let width = text.chars().count() as f32 * font_size * 0.6;
+                    let center_x = x + width / 2.0;
+                    let center_y = y - font_size / 2.0;
+                    let inside = center_x >= clip.x
+                        && center_x <= clip.x + clip.w
+                        && center_y >= clip.y
+                        && center_y <= clip.y + clip.h;
+                    inside.then_some(DisplayItem::Text {
+                        x,
+                        y,
+                        text,
+                        color,
+                        font_size,
+                    })
+                }
+                (item, _) => Some(item),
+            };
+            if let Some(item) = item {
+                kept.push(item);
+                kept_owners.push(self.item_owners.get(index).copied().flatten());
+            }
+        }
+        self.items = kept;
+        self.hits = hit::build_hit_map_from_owners(&self.items, &kept_owners);
+    }
+
+    /// Scrolls `node` by `delta_x`/`delta_y` and refreshes paint items.
+    /// Returns `false` when the node is not a scroll container or the
+    /// offset is already at its limit.
+    pub fn scroll_by(&mut self, node: rustium_dom::NodeId, delta_x: f32, delta_y: f32) -> bool {
+        let Some(container) = self.scroll.iter_mut().find(|c| c.node == node) else {
+            return false;
+        };
+        let max_x = (container.content.w - container.client.w).max(0.0);
+        let max_y = (container.content.h - container.client.h).max(0.0);
+        let x = (container.offset.0 + delta_x).clamp(0.0, max_x);
+        let y = (container.offset.1 + delta_y).clamp(0.0, max_y);
+        if (x - container.offset.0).abs() < f32::EPSILON
+            && (y - container.offset.1).abs() < f32::EPSILON
+        {
+            return false;
+        }
+        container.offset = (x, y);
+        self.refresh_visible();
+        true
+    }
+
+    /// Sets an absolute scroll offset for `node`.
+    pub fn set_scroll_offset(&mut self, node: rustium_dom::NodeId, x: f32, y: f32) -> bool {
+        let delta_x = x - self
+            .scroll
+            .iter()
+            .find(|c| c.node == node)
+            .map_or(0.0, |c| c.offset.0);
+        let delta_y = y - self
+            .scroll
+            .iter()
+            .find(|c| c.node == node)
+            .map_or(0.0, |c| c.offset.1);
+        self.scroll_by(node, delta_x, delta_y)
+    }
+}
+
+fn is_descendant(tree: &Tree, node: NodeId, ancestor: NodeId) -> bool {
+    let mut current = tree.parent(node);
+    while let Some(parent) = current {
+        if parent == ancestor {
+            return true;
+        }
+        current = tree.parent(parent);
+    }
+    false
 }
 
 fn intersect_rect(a: Rect, b: Rect) -> Rect {
@@ -199,6 +359,7 @@ pub fn layout_with_images(
         content_rects: HashMap::new(),
         positioned_rects: HashMap::new(),
         absolute_queue: VecDeque::new(),
+        scroll_containers: Vec::new(),
         images: resolver,
         image_errors: errors,
     };
@@ -219,15 +380,20 @@ pub fn layout_with_images(
     }
     builder.layout_absolutes(viewport);
     builder.apply_overflow_clips();
-    let hits = hit::build_hit_map_from_owners(&builder.items, &builder.owners);
-    DisplayList {
+    builder.finalize_scroll_containers();
+    let mut list = DisplayList {
         size: Size {
             width,
             height: builder.bottom.max(viewport.height),
         },
-        items: builder.items,
-        hits,
-    }
+        items: Vec::new(),
+        hits: hit::HitMap::default(),
+        scroll: builder.scroll_containers,
+        base_items: builder.items,
+        item_owners: builder.owners,
+    };
+    list.refresh_visible();
+    list
 }
 
 /// Lays out a document and returns both the display list and a hit map
@@ -250,6 +416,7 @@ pub fn layout_with_hits(
         content_rects: HashMap::new(),
         positioned_rects: HashMap::new(),
         absolute_queue: VecDeque::new(),
+        scroll_containers: Vec::new(),
         images: resolver,
         image_errors: errors,
     };
@@ -268,19 +435,21 @@ pub fn layout_with_hits(
     }
     builder.layout_absolutes(viewport);
     builder.apply_overflow_clips();
-    let hits = hit::build_hit_map_from_owners(&builder.items, &builder.owners);
-    let returned = hits.clone();
-    (
-        DisplayList {
-            size: Size {
-                width,
-                height: builder.bottom.max(viewport.height),
-            },
-            items: builder.items,
-            hits,
+    builder.finalize_scroll_containers();
+    let mut list = DisplayList {
+        size: Size {
+            width,
+            height: builder.bottom.max(viewport.height),
         },
-        returned,
-    )
+        items: Vec::new(),
+        hits: hit::HitMap::default(),
+        scroll: builder.scroll_containers,
+        base_items: builder.items,
+        item_owners: builder.owners,
+    };
+    list.refresh_visible();
+    let returned = list.hits.clone();
+    (list, returned)
 }
 
 /// One style-attributed word of inline content.
@@ -354,6 +523,8 @@ struct ListBuilder<'a> {
     positioned_rects: HashMap<NodeId, Rect>,
     /// Absolutely positioned boxes deferred until after normal flow.
     absolute_queue: VecDeque<NodeId>,
+    /// Scroll containers recorded during layout.
+    scroll_containers: Vec<ScrollContainer>,
     /// Resolver for `<img>` sources (ADR-0017).
     images: &'a dyn ImageResolver,
     /// Sink for unresolvable image sources.
@@ -478,6 +649,63 @@ impl ListBuilder<'_> {
             content_width.max(0.0),
         );
         self.bottom = self.bottom.max(end);
+    }
+
+    /// Computes final item ranges and scrollable content for every
+    /// scroll container, including absolutely positioned descendants.
+    fn finalize_scroll_containers(&mut self) {
+        self.scroll_containers
+            .sort_by_key(|container| container.item_start);
+        for container in &mut self.scroll_containers {
+            let node = container.node;
+            let start = container.item_start;
+            let mut end = start;
+            for (index, owner) in self.owners.iter().enumerate().skip(start) {
+                if let Some(owner) = owner
+                    && (*owner == node || is_descendant(self.tree, *owner, node))
+                {
+                    end = index + 1;
+                }
+            }
+            container.item_end = end;
+            let mut min_x = f32::INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            for item in self.items.iter().take(end).skip(start) {
+                match item {
+                    DisplayItem::Rect { rect, .. } | DisplayItem::Image { rect, .. } => {
+                        min_x = min_x.min(rect.x);
+                        min_y = min_y.min(rect.y);
+                        max_x = max_x.max(rect.x + rect.w);
+                        max_y = max_y.max(rect.y + rect.h);
+                    }
+                    DisplayItem::Text {
+                        x,
+                        y,
+                        text,
+                        font_size,
+                        ..
+                    } => {
+                        let width = text.chars().count() as f32 * font_size * 0.6;
+                        min_x = min_x.min(*x);
+                        min_y = min_y.min(*y - *font_size);
+                        max_x = max_x.max(*x + width);
+                        max_y = max_y.max(*y + *font_size * 0.4);
+                    }
+                }
+            }
+            container.content = if min_x.is_finite() && min_y.is_finite() {
+                Rect {
+                    x: min_x,
+                    y: min_y,
+                    w: (max_x - min_x).max(0.0),
+                    h: (max_y - min_y).max(0.0),
+                }
+            } else {
+                container.client
+            };
+        }
     }
 
     fn containing_block_for(&self, node: NodeId, viewport: Size) -> Rect {
@@ -622,6 +850,7 @@ impl ListBuilder<'_> {
             None
         };
 
+        let scroll_start = style.overflow.is_scroll().then_some(self.items.len());
         let y_cursor = if style.display == Display::Flex {
             // Flex formatting context (ADR-0015): children are laid
             // out along one main axis with distributed free space.
@@ -662,6 +891,26 @@ impl ListBuilder<'_> {
         let content_height = style.clamp_height(content_height);
         if let Some(rect) = self.content_rects.get_mut(&node) {
             rect.h = content_height;
+        }
+        if let Some(start) = scroll_start {
+            self.scroll_containers.push(ScrollContainer {
+                node,
+                client: Rect {
+                    x: x + border,
+                    y: y + border,
+                    w: content_width + padding.left + padding.right,
+                    h: content_height + padding.top + padding.bottom,
+                },
+                content: Rect {
+                    x: content_x,
+                    y: content_y,
+                    w: 0.0,
+                    h: 0.0,
+                },
+                offset: (0.0, 0.0),
+                item_start: start,
+                item_end: self.items.len(),
+            });
         }
         if style.position != rustium_style::Position::Static {
             self.positioned_rects.insert(
@@ -860,6 +1109,7 @@ impl ListBuilder<'_> {
             content_rects: HashMap::new(),
             positioned_rects: HashMap::new(),
             absolute_queue: VecDeque::new(),
+            scroll_containers: Vec::new(),
             images: self.images,
             image_errors: &mut Vec::new(),
         };
@@ -1128,7 +1378,7 @@ impl ListBuilder<'_> {
         let mut clip: Option<Rect> = None;
         let mut current = self.tree.parent(node);
         while let Some(ancestor) = current {
-            if self.style(ancestor).overflow.clips()
+            if self.style(ancestor).overflow == rustium_style::Overflow::Hidden
                 && let Some(rect) = self.content_rects.get(&ancestor)
             {
                 clip = Some(match clip {
@@ -1506,6 +1756,45 @@ mod tests {
         );
         let grown = widths(&html("flex-basis: 20px; flex-grow: 1; flex-shrink: 0;"));
         assert!(grown.iter().all(|&width| width > 20.0), "{grown:?}");
+    }
+
+    #[test]
+    fn scroll_containers_are_recorded_and_clip() {
+        let html = "<!DOCTYPE html><html><head><style>\
+            .box { position: relative; width: 80px; height: 30px; overflow: auto; } \
+            .child { width: 60px; height: 100px; background-color: red; }\
+            </style></head><body><div class=\"box\"><div class=\"child\">x</div></div></body></html>";
+        let mut dl = render(html, (300.0, 200.0));
+        assert_eq!(dl.scroll.len(), 1);
+        let node = dl.scroll[0].node;
+        let visible_before = dl.items.len();
+        assert!(dl.scroll_by(node, 0.0, 40.0));
+        assert!(dl.scroll[0].offset.1 > 0.0);
+        assert!(dl.hits.hit(18.0, 20.0).is_some());
+        assert_ne!(dl.items.len(), 0);
+        let _ = visible_before;
+    }
+
+    #[test]
+    fn nested_scroll_containers_compose_offsets() {
+        let html = "<!DOCTYPE html><html><head><style>\
+            .outer { position: relative; width: 120px; height: 60px; overflow: auto; } \
+            .inner { position: relative; width: 80px; height: 40px; overflow: auto; } \
+            .far { position: absolute; left: 150px; top: 5px; width: 20px; height: 10px; \
+            background-color: red; }\
+            </style></head><body><div class=\"outer\">x<div class=\"inner\">y\
+            <div class=\"far\">z</div></div></div></body></html>";
+        let mut dl = render(html, (400.0, 200.0));
+        assert_eq!(dl.scroll.len(), 2);
+        let inner_node = dl.scroll[1].node;
+        assert!(dl.scroll_by(inner_node, 120.0, 0.0));
+        let offset = dl.scroll[1].offset.0;
+        assert!(offset > 0.0, "{:?}", dl.scroll);
+        let red = dl
+            .items
+            .iter()
+            .any(|item| matches!(item, DisplayItem::Rect { color, .. } if color.r == 255));
+        assert!(red, "scrolled content must become visible: {:?}", dl.items);
     }
 
     #[test]

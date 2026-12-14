@@ -5,6 +5,7 @@
 //! and repaint without re-running them.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use rustium_core::Result;
@@ -24,6 +25,7 @@ pub struct PageSession {
     parse_errors: Vec<String>,
     page: ScriptedPage,
     viewport: Size,
+    scroll_offsets: HashMap<NodeId, (f32, f32)>,
 }
 
 impl std::fmt::Debug for PageSession {
@@ -77,6 +79,7 @@ impl PageSession {
             parse_errors: parsed.parse_errors,
             page,
             viewport,
+            scroll_offsets: HashMap::new(),
         })
     }
 
@@ -106,7 +109,7 @@ impl PageSession {
     pub fn advance_time(&mut self, delta_ms: u64) -> Result<usize> {
         let fired = self.runtime.advance_time(delta_ms)?;
         if fired > 0 {
-            self.page = Self::repaint_page(&self.runtime, &self.template_contents, self.viewport)?;
+            self.repaint_with_scroll(self.viewport)?;
         }
         Ok(fired)
     }
@@ -160,8 +163,60 @@ impl PageSession {
     /// # Errors
     /// Returns [`rustium_core::Error`] if painting/PNG encoding fails.
     pub fn repaint(&mut self, viewport: Size) -> Result<&ScriptedPage> {
-        self.page = Self::repaint_page(&self.runtime, &self.template_contents, viewport)?;
+        self.repaint_with_scroll(viewport)?;
         Ok(&self.page)
+    }
+
+    fn repaint_with_scroll(&mut self, viewport: Size) -> Result<()> {
+        self.page = Self::repaint_page(&self.runtime, &self.template_contents, viewport)?;
+        for (node, (x, y)) in self.scroll_offsets.clone() {
+            self.page.display_list.set_scroll_offset(node, x, y);
+        }
+        Ok(())
+    }
+
+    /// Scrolls the innermost scroll container under `(x, y)` by a
+    /// wheel/pointer delta and repaints. Returns whether anything moved.
+    ///
+    /// # Errors
+    /// Returns [`rustium_core::Error`] if repainting fails.
+    pub fn scroll_at(
+        &mut self,
+        x: f32,
+        y: f32,
+        delta_x: f32,
+        delta_y: f32,
+        viewport: Size,
+    ) -> Result<bool> {
+        let node = self
+            .page
+            .display_list
+            .scroll
+            .iter()
+            .rev()
+            .find(|container| {
+                x >= container.client.x
+                    && x < container.client.x + container.client.w
+                    && y >= container.client.y
+                    && y < container.client.y + container.client.h
+            })
+            .map(|container| container.node);
+        let Some(node) = node else {
+            return Ok(false);
+        };
+        if !self.page.display_list.scroll_by(node, delta_x, delta_y) {
+            return Ok(false);
+        }
+        let offset = self
+            .page
+            .display_list
+            .scroll
+            .iter()
+            .find(|container| container.node == node)
+            .map_or((0.0, 0.0), |container| container.offset);
+        self.scroll_offsets.insert(node, offset);
+        self.repaint_with_scroll(viewport)?;
+        Ok(true)
     }
 
     /// Hit-tests `(x, y)` against the painted snapshot and dispatches
@@ -234,5 +289,28 @@ mod tests {
             })
             .collect();
         assert!(texts.iter().any(|text| text == "clicked"));
+    }
+
+    #[test]
+    fn wheel_scroll_persists_across_repaint() {
+        let html = "<!DOCTYPE html><html><head><style>\
+            .box { position: relative; width: 80px; height: 30px; overflow: auto; } \
+            .child { width: 60px; height: 100px; background-color: red; }\
+            </style></head><body><div class=\"box\"><div class=\"child\">x</div></div></body></html>";
+        let viewport = Size {
+            width: 300.0,
+            height: 200.0,
+        };
+        let mut session = PageSession::new(html, viewport).expect("session");
+        let client = session.page.display_list.scroll[0].client;
+        assert!(
+            session
+                .scroll_at(client.x + 4.0, client.y + 4.0, 0.0, 40.0, viewport)
+                .expect("scroll")
+        );
+        let offset = session.page.display_list.scroll[0].offset.1;
+        assert!(offset > 0.0);
+        session.repaint(viewport).expect("repaint");
+        assert_eq!(session.page.display_list.scroll[0].offset.1, offset);
     }
 }

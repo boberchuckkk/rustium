@@ -123,6 +123,26 @@ fn gpu_parity_synthetic_100_blocks() {
     );
 }
 
+#[test]
+#[ignore = "requires a wgpu adapter; run with --ignored"]
+fn gpu_parity_scrolled_overflow() {
+    let html = "<!DOCTYPE html><html><head><style>\
+        .box { position: relative; width: 80px; height: 30px; overflow: auto; } \
+        .child { width: 60px; height: 100px; background-color: red; }\
+        </style></head><body><div class=\"box\"><div class=\"child\">x</div></div></body></html>";
+    let parsed = parse_document(html).expect("parse");
+    let sheets = stylesheets_from_document(&parsed);
+    let styles = recalc(&parsed.tree, &sheets);
+    let mut list = rustium_layout::layout(&parsed.tree, &styles, GOLDEN_VIEWPORT);
+    let node = list.scroll[0].node;
+    assert!(list.scroll_by(node, 0.0, 20.0));
+
+    let mut gpu = GpuRenderer::headless().expect("GPU adapter available");
+    let frame = gpu.paint(&list, GOLDEN_VIEWPORT).expect("gpu paint");
+    let software = Raster::paint(&list, GOLDEN_VIEWPORT);
+    assert_eq!(frame.pixels, software.pixels(), "scrolled parity");
+}
+
 /// A deterministic test image: 3x2 RGBA with varied alpha, including a
 /// fully transparent pixel (exercises the integer blend's no-op case).
 fn test_image() -> ImageData {

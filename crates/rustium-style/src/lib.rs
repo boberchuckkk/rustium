@@ -210,6 +210,12 @@ impl Overflow {
     pub const fn clips(self) -> bool {
         !matches!(self, Self::Visible)
     }
+
+    /// Whether this value establishes a scroll container.
+    #[must_use]
+    pub const fn is_scroll(self) -> bool {
+        matches!(self, Self::Auto | Self::Scroll)
+    }
 }
 
 /// Whether flex items may wrap onto multiple lines.

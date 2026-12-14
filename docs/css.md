@@ -51,7 +51,7 @@ The root element inherits from the initial style, not from nothing:
 | `grid-template-areas`, `grid-area`, `grid-auto-flow` | no | none, none, row | computed = used | Rectangular named areas place items; `row dense` backfills earlier holes (ADR-0044). |
 | `width`, `height` | no | auto | computed = used | `px`, `%`, `em`, `rem`; auto fills available width / uses content height. Percentages use the shell-supplied containing block (ADR-0041). |
 | `min-width`, `max-width`, `min-height`, `max-height` | no | none | computed = used | Same unit set; applied as clamps in layout (ADR-0041). |
-| `overflow` | no | visible | computed = used | `visible`, `hidden`, `auto`, `scroll`; non-visible values clip descendants. `auto`/`scroll` do not yet scroll (ADR-0043). |
+| `overflow` | no | visible | computed = used | `hidden` clips during layout; `auto`/`scroll` create backend-neutral scroll containers with clamped offsets and hit testing (ADR-0048). Scrollbars are not drawn. |
 | `position`, `top`, `right`, `bottom`, `left` | no | static, 0 | computed = used | `relative` shifts paint without changing flow; `absolute` uses the nearest positioned ancestor's padding box, resolved insets and document-order paint pass (ADR-0047). `fixed`/`sticky` fail soft to static. |
 | `margin: auto`, `margin-*: auto` | no | 0 | computed = used | Auto margins center absolutely positioned boxes with both insets and a definite size; mixed auto/length shorthands are ignored (ADR-0047). |
 | `border-width`, `border-color` | no | 0 / transparent | computed = used | Phase v0.1.0: uniform px width and one color; affects geometry and paints a border rectangle behind the background. No per-side widths or `border` shorthand. |

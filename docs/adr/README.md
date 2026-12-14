@@ -68,3 +68,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0045| Relative positioning groundwork                             | Accepted |
 | ADR-0046| Extensions and JS WebAssembly scope decision                | Accepted |
 | ADR-0047| Absolute positioning, containing blocks and paint order     | Accepted |
+| ADR-0048| Backend-neutral scroll containers                           | Accepted |

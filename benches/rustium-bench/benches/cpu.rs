@@ -182,8 +182,7 @@ fn bench_flex_layout(c: &mut Criterion) {
         let image = rustium_image::ImageData::from_rgba(4, 4, vec![200; 64]).expect("image");
         let mut list = rustium_layout::DisplayList {
             size: VIEWPORT,
-            items: Vec::new(),
-            hits: rustium_layout::hit::HitMap::default(),
+            ..Default::default()
         };
         list.items.push(rustium_layout::DisplayItem::Image {
             rect: rustium_layout::Rect {
