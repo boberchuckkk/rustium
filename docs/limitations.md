@@ -14,11 +14,13 @@ or is absent; nothing below is presented as working.
   implemented pseudo-class subset, `border` shorthand, per-side
   borders, transforms, gradients and filters.
 - Layout: row flex grow/shrink/basis/wrap, overflow clipping, named
-  grid areas with dense packing and relative positioning are
-  implemented (ADRs 0042–0045). Still absent: named grid lines,
-  column wrapping, scrolling/scrollbars, absolute positioning, floats
-  and stacking contexts. Text clipping under `overflow` is approximate;
-  `absolute` is parsed but treated as static.
+  grid areas with dense packing and absolute positioning with
+  containing blocks and document-order painting are implemented
+  (ADRs 0042–0047). Still absent: named grid lines, column wrapping,
+  scrolling/scrollbars, floats, `z-index`/stacking contexts and
+  `position: fixed|sticky`. Text clipping under `overflow` is
+  approximate; auto height with both `top` and `bottom` uses content
+  height; mixed `auto`/length margin shorthands are ignored.
 - Text: embedded Go Regular; no shaping/kerning, no complex scripts,
   no UAX #14 line breaking, no `vertical-align`.
 

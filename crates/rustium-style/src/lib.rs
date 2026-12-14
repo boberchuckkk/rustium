@@ -298,6 +298,8 @@ struct DeclaredValues {
     overflow: Option<Overflow>,
     position: Option<Position>,
     inset: Option<Sides<Length>>,
+    inset_specified: Sides<bool>,
+    margin_auto: Option<Sides<bool>>,
 }
 
 /// The fully resolved style of one element.
@@ -371,6 +373,11 @@ pub struct ComputedStyle {
     pub position: Position,
     /// Resolved offsets for relatively positioned boxes.
     pub inset: Spacing,
+    /// Which inset sides were explicitly declared (needed by absolute
+    /// positioning to distinguish `auto` from declared zero).
+    pub inset_specified: Sides<bool>,
+    /// Which margins are `auto` (used by absolute centering).
+    pub margin_auto: Sides<bool>,
 }
 
 impl Default for ComputedStyle {
@@ -416,6 +423,8 @@ impl ComputedStyle {
             overflow: Overflow::default(),
             position: Position::default(),
             inset: Spacing::default(),
+            inset_specified: Sides::uniform(false),
+            margin_auto: Sides::uniform(false),
         }
     }
 
@@ -693,10 +702,22 @@ fn apply_declaration(declared: &mut DeclaredValues, declaration: &rustium_css::D
                     .inset
                     .get_or_insert_with(|| Sides::uniform(Length::px(0.0)));
                 match declaration.property.as_str() {
-                    "top" => inset.top = length,
-                    "right" => inset.right = length,
-                    "bottom" => inset.bottom = length,
-                    _ => inset.left = length,
+                    "top" => {
+                        inset.top = length;
+                        declared.inset_specified.top = true;
+                    }
+                    "right" => {
+                        inset.right = length;
+                        declared.inset_specified.right = true;
+                    }
+                    "bottom" => {
+                        inset.bottom = length;
+                        declared.inset_specified.bottom = true;
+                    }
+                    _ => {
+                        inset.left = length;
+                        declared.inset_specified.left = true;
+                    }
                 }
             }
         }
@@ -716,6 +737,19 @@ fn apply_declaration(declared: &mut DeclaredValues, declaration: &rustium_css::D
         }
         ("grid-column", Value::Integer(span)) => declared.column_span = Some((*span).max(1)),
         ("grid-row", Value::Integer(span)) => declared.row_span = Some((*span).max(1)),
+        ("margin", Value::MarginAuto(sides)) => declared.margin_auto = Some(*sides),
+        (
+            "margin-top" | "margin-right" | "margin-bottom" | "margin-left",
+            Value::MarginAuto(sides),
+        ) => {
+            let auto = declared
+                .margin_auto
+                .get_or_insert_with(|| Sides::uniform(false));
+            auto.top |= sides.top;
+            auto.right |= sides.right;
+            auto.bottom |= sides.bottom;
+            auto.left |= sides.left;
+        }
         ("margin", _) => declared.margin = declared_sides(&declaration.value),
         ("padding", _) => declared.padding = declared_sides(&declaration.value),
         ("display", Value::Ident(ident)) => {
@@ -1043,6 +1077,10 @@ fn resolve(
                     .left
                     .resolve(font_size, INITIAL_FONT_SIZE, context.containing_width),
             }),
+        inset_specified: declared.inset_specified,
+        margin_auto: declared
+            .margin_auto
+            .unwrap_or_else(|| Sides::uniform(false)),
     }
 }
 
@@ -1077,6 +1115,20 @@ mod tests {
             name: "class".into(),
             value: value.into(),
         }
+    }
+
+    #[test]
+    fn absolute_position_declaration_flags_are_resolved() {
+        let (mut tree, _html, body) = html_with_body_and_children();
+        let box_node = element(&mut tree, body, "div", vec![class("box")]);
+        let sheet =
+            parse_css(".box { position: absolute; left: 10px; margin: auto; width: 20px; }");
+        let styles = recalc(&tree, &[sheet]);
+        let style = styles.get(box_node);
+        assert_eq!(style.position, Position::Absolute);
+        assert!(style.inset_specified.left);
+        assert!(!style.inset_specified.right);
+        assert!(style.margin_auto.left && style.margin_auto.right);
     }
 
     #[test]

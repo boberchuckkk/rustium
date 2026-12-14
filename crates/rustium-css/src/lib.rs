@@ -132,6 +132,10 @@ pub enum Value {
     GridAreas(Vec<Vec<String>>),
     /// Per-side lengths (resolved `margin`/`padding` shorthand).
     Box(Sides<Px>),
+    /// Per-side `auto` margins. Only the all-sides `margin: auto`
+    /// shorthand and the four individual `margin-*` properties are
+    /// accepted; mixed `auto`/length shorthands fail soft (ADR-0047).
+    MarginAuto(Sides<bool>),
     /// Any other identifier (`display` keywords and, later, more).
     Ident(String),
 }
@@ -451,6 +455,21 @@ fn parse_length_value_or_value(text: &str) -> Option<Value> {
 #[allow(clippy::too_many_lines)]
 fn parse_value(property: &str, text: &str) -> Option<Value> {
     match property {
+        "margin" if text.trim().eq_ignore_ascii_case("auto") => {
+            Some(Value::MarginAuto(Sides::uniform(true)))
+        }
+        "margin-top" | "margin-right" | "margin-bottom" | "margin-left"
+            if text.trim().eq_ignore_ascii_case("auto") =>
+        {
+            let mut sides = Sides::uniform(false);
+            match property {
+                "margin-top" => sides.top = true,
+                "margin-right" => sides.right = true,
+                "margin-bottom" => sides.bottom = true,
+                _ => sides.left = true,
+            }
+            Some(Value::MarginAuto(sides))
+        }
         "margin" | "padding" => {
             let parts: Vec<&str> = text.split_ascii_whitespace().collect();
             let sides: Sides<Length> = match parts.len() {
@@ -1327,6 +1346,22 @@ mod tests {
                 a: 255
             })
         );
+    }
+
+    #[test]
+    fn auto_margins_are_parsed() {
+        let sheet = parse("p { margin: auto; } q { margin-left: auto; }");
+        assert_eq!(
+            sheet.rules[0].declarations[0].value,
+            Value::MarginAuto(Sides::uniform(true))
+        );
+        let sides = match &sheet.rules[1].declarations[0].value {
+            Value::MarginAuto(sides) => *sides,
+            other => panic!("unexpected value {other:?}"),
+        };
+        assert!(sides.left && !sides.right && !sides.top && !sides.bottom);
+        let mixed = parse("p { margin: 1px auto; }");
+        assert_eq!(mixed.ignored_declarations, 1);
     }
 
     #[test]

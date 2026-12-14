@@ -50,7 +50,7 @@
 pub mod a11y;
 pub mod hit;
 
-pub use std::collections::HashMap;
+pub use std::collections::{HashMap, VecDeque};
 
 pub use rustium_css::Color;
 use rustium_dom::{NodeId, NodeKind, Tree};
@@ -197,6 +197,8 @@ pub fn layout_with_images(
         current_owner: None,
         bottom: viewport.height,
         content_rects: HashMap::new(),
+        positioned_rects: HashMap::new(),
+        absolute_queue: VecDeque::new(),
         images: resolver,
         image_errors: errors,
     };
@@ -204,15 +206,18 @@ pub fn layout_with_images(
     // Lay out the document's element children as stacked blocks; missing
     // html/body (e.g. fragments) still renders the available elements.
     let mut y = 0.0;
-    for &child in tree.children(tree.document()) {
-        if !tree.is_element(child) {
+    let root_children = tree.children(tree.document()).to_vec();
+    for child in root_children {
+        if !tree.is_element(child) || builder.style(child).display == Display::None {
             continue;
         }
-        if builder.style(child).display == Display::None {
+        if builder.style(child).position == rustium_style::Position::Absolute {
+            builder.defer_absolute(child);
             continue;
         }
         y = builder.layout_block(child, 0.0, y, width);
     }
+    builder.layout_absolutes(viewport);
     builder.apply_overflow_clips();
     let hits = hit::build_hit_map_from_owners(&builder.items, &builder.owners);
     DisplayList {
@@ -243,17 +248,25 @@ pub fn layout_with_hits(
         current_owner: None,
         bottom: viewport.height,
         content_rects: HashMap::new(),
+        positioned_rects: HashMap::new(),
+        absolute_queue: VecDeque::new(),
         images: resolver,
         image_errors: errors,
     };
     let width = viewport.width.max(0.0);
     let mut y = 0.0;
-    for &child in tree.children(tree.document()) {
+    let root_children = tree.children(tree.document()).to_vec();
+    for child in root_children {
         if !tree.is_element(child) || builder.style(child).display == Display::None {
+            continue;
+        }
+        if builder.style(child).position == rustium_style::Position::Absolute {
+            builder.defer_absolute(child);
             continue;
         }
         y = builder.layout_block(child, 0.0, y, width);
     }
+    builder.layout_absolutes(viewport);
     builder.apply_overflow_clips();
     let hits = hit::build_hit_map_from_owners(&builder.items, &builder.owners);
     let returned = hits.clone();
@@ -337,6 +350,10 @@ struct ListBuilder<'a> {
     bottom: f32,
     /// Content boxes used to clip descendants of overflow-hidden nodes.
     content_rects: HashMap<NodeId, Rect>,
+    /// Padding boxes of positioned ancestors (absolute containing blocks).
+    positioned_rects: HashMap<NodeId, Rect>,
+    /// Absolutely positioned boxes deferred until after normal flow.
+    absolute_queue: VecDeque<NodeId>,
     /// Resolver for `<img>` sources (ADR-0017).
     images: &'a dyn ImageResolver,
     /// Sink for unresolvable image sources.
@@ -346,6 +363,139 @@ struct ListBuilder<'a> {
 impl ListBuilder<'_> {
     fn style(&self, node: NodeId) -> &ComputedStyle {
         self.styles.get(node)
+    }
+
+    /// Defers an absolutely positioned descendant from normal flow.
+    fn defer_absolute(&mut self, node: NodeId) {
+        self.absolute_queue.push_back(node);
+    }
+
+    /// Defers direct absolute children of a flex/grid container.
+    fn defer_absolute_children(&mut self, node: NodeId) {
+        let children: Vec<NodeId> = self.tree.children(node).to_vec();
+        for child in children {
+            if self.style(child).position == rustium_style::Position::Absolute {
+                self.defer_absolute(child);
+            }
+        }
+    }
+
+    /// Lays out deferred absolutely positioned boxes after normal flow.
+    /// Paint order is document order, after all in-flow content; z-index
+    /// and true stacking contexts are not implemented (ADR-0047).
+    fn layout_absolutes(&mut self, viewport: Size) {
+        let mut budget = 256;
+        while budget > 0
+            && let Some(node) = self.absolute_queue.pop_front()
+        {
+            budget -= 1;
+            self.layout_absolute(node, viewport);
+        }
+    }
+
+    fn layout_absolute(&mut self, node: NodeId, viewport: Size) {
+        let style = self.style(node).clone();
+        let containing = self.containing_block_for(node, viewport);
+        let left = if style.inset_specified.left {
+            containing.x + style.inset.left
+        } else {
+            containing.x
+        };
+        let right = if style.inset_specified.right {
+            containing.x + containing.w - style.inset.right
+        } else {
+            containing.x + containing.w
+        };
+        let top = if style.inset_specified.top {
+            containing.y + style.inset.top
+        } else {
+            containing.y
+        };
+        let bottom = if style.inset_specified.bottom {
+            containing.y + containing.h - style.inset.bottom
+        } else {
+            containing.y + containing.h
+        };
+        let intrinsic = self.measure_intrinsic(node, containing.w);
+        let border = style.border_width;
+        let padding = style.padding;
+        let fixed_width = style.width.unwrap_or(intrinsic.width);
+        let fixed_height = style.height.unwrap_or(intrinsic.height);
+        let border_box_w = fixed_width + padding.left + padding.right + 2.0 * border;
+        let border_box_h = fixed_height + padding.top + padding.bottom + 2.0 * border;
+        let mut used_margin = style.margin;
+        if style.margin_auto.left && style.margin_auto.right {
+            let extra = containing.w
+                - border_box_w
+                - used_margin.left
+                - used_margin.right
+                - (left - containing.x)
+                - (containing.x + containing.w - right);
+            if extra > 0.0 {
+                used_margin.left += extra / 2.0;
+                used_margin.right += extra / 2.0;
+            }
+        }
+        if style.margin_auto.top && style.margin_auto.bottom {
+            let extra = containing.h
+                - border_box_h
+                - used_margin.top
+                - used_margin.bottom
+                - (top - containing.y)
+                - (containing.y + containing.h - bottom);
+            if extra > 0.0 {
+                used_margin.top += extra / 2.0;
+                used_margin.bottom += extra / 2.0;
+            }
+        }
+        let placed_x = if style.inset_specified.right && !style.inset_specified.left {
+            right - border_box_w - used_margin.right
+        } else {
+            left + used_margin.left
+        };
+        let placed_y = if style.inset_specified.bottom && !style.inset_specified.top {
+            bottom - border_box_h - used_margin.bottom
+        } else {
+            top + used_margin.top
+        };
+        let content_width =
+            if style.width.is_none() && style.inset_specified.left && style.inset_specified.right {
+                (right
+                    - left
+                    - used_margin.left
+                    - used_margin.right
+                    - padding.left
+                    - padding.right
+                    - 2.0 * border)
+                    .max(0.0)
+            } else {
+                fixed_width
+            };
+        let end = self.layout_block(
+            node,
+            placed_x - style.margin.left,
+            placed_y - style.margin.top,
+            content_width.max(0.0),
+        );
+        self.bottom = self.bottom.max(end);
+    }
+
+    fn containing_block_for(&self, node: NodeId, viewport: Size) -> Rect {
+        let mut current = self.tree.parent(node);
+        while let Some(ancestor) = current {
+            if self.style(ancestor).position != rustium_style::Position::Static
+                && let Some(rect) = self.positioned_rects.get(&ancestor)
+            {
+                return *rect;
+            }
+            current = self.tree.parent(ancestor);
+        }
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            w: viewport.width,
+            h: viewport.height,
+        }
     }
 
     /// Lays out one block box and returns the new y cursor (just below
@@ -513,6 +663,17 @@ impl ListBuilder<'_> {
         if let Some(rect) = self.content_rects.get_mut(&node) {
             rect.h = content_height;
         }
+        if style.position != rustium_style::Position::Static {
+            self.positioned_rects.insert(
+                node,
+                Rect {
+                    x: x + border,
+                    y: y + border,
+                    w: content_width + padding.left + padding.right,
+                    h: content_height + padding.top + padding.bottom,
+                },
+            );
+        }
         let border_box_height = content_height + padding.top + padding.bottom + 2.0 * border;
         let outer_bottom = y + border_box_height + margin.bottom;
         self.bottom = self.bottom.max(outer_bottom);
@@ -544,13 +705,17 @@ impl ListBuilder<'_> {
         content_width: f32,
         style: &ComputedStyle,
     ) -> f32 {
+        self.defer_absolute_children(node);
         let items: Vec<NodeId> = self
             .tree
             .children(node)
             .iter()
             .copied()
             .filter(|&child| {
-                self.tree.is_element(child) && self.style(child).display != Display::None
+                let child_style = self.style(child);
+                self.tree.is_element(child)
+                    && child_style.display != Display::None
+                    && child_style.position != rustium_style::Position::Absolute
             })
             .collect();
         let columns = style
@@ -693,6 +858,8 @@ impl ListBuilder<'_> {
             current_owner: None,
             bottom: 0.0,
             content_rects: HashMap::new(),
+            positioned_rects: HashMap::new(),
+            absolute_queue: VecDeque::new(),
             images: self.images,
             image_errors: &mut Vec::new(),
         };
@@ -738,13 +905,17 @@ impl ListBuilder<'_> {
         content_width: f32,
         style: &ComputedStyle,
     ) -> f32 {
+        self.defer_absolute_children(node);
         let items: Vec<NodeId> = self
             .tree
             .children(node)
             .iter()
             .copied()
             .filter(|&child| {
-                self.tree.is_element(child) && self.style(child).display != Display::None
+                let child_style = self.style(child);
+                self.tree.is_element(child)
+                    && child_style.display != Display::None
+                    && child_style.position != rustium_style::Position::Absolute
             })
             .collect();
         if items.is_empty() {
@@ -975,7 +1146,7 @@ impl ListBuilder<'_> {
     /// inline` children recurse with their own style, and block-level
     /// children become [`InlinePiece::Block`] breaks. `display: none`
     /// subtrees contribute nothing.
-    fn collect_inline(&self, node: NodeId, style: &ComputedStyle) -> Vec<InlinePiece> {
+    fn collect_inline(&mut self, node: NodeId, style: &ComputedStyle) -> Vec<InlinePiece> {
         let mut pieces = Vec::new();
         let mut pending_space = false;
         self.collect_inline_children(node, node, style, &mut pieces, &mut pending_space);
@@ -988,7 +1159,7 @@ impl ListBuilder<'_> {
     /// space-prefixed; CSS collapses the run to a single space, which
     /// the line wrapper then drops at line starts and ends).
     fn collect_inline_children(
-        &self,
+        &mut self,
         node: NodeId,
         owner: NodeId,
         style: &ComputedStyle,
@@ -1001,7 +1172,11 @@ impl ListBuilder<'_> {
                     Self::feed_text(text, style, Some(owner), pieces, pending_space);
                 }
                 NodeKind::Element(_) => {
-                    let child_style = self.style(child);
+                    let child_style = self.style(child).clone();
+                    if child_style.position == rustium_style::Position::Absolute {
+                        self.defer_absolute(child);
+                        continue;
+                    }
                     match child_style.display {
                         Display::None => {}
                         Display::Inline => {
@@ -1017,7 +1192,7 @@ impl ListBuilder<'_> {
                                 self.collect_inline_children(
                                     child,
                                     child,
-                                    child_style,
+                                    &child_style,
                                     pieces,
                                     pending_space,
                                 );
@@ -1331,6 +1506,85 @@ mod tests {
         );
         let grown = widths(&html("flex-basis: 20px; flex-grow: 1; flex-shrink: 0;"));
         assert!(grown.iter().all(|&width| width > 20.0), "{grown:?}");
+    }
+
+    #[test]
+    fn absolute_position_uses_nearest_positioned_ancestor() {
+        let html = "<!DOCTYPE html><html><head><style>\
+            .outer { position: relative; width: 200px; height: 60px; background-color: blue; } \
+            .inner { position: absolute; left: 10px; top: 20px; width: 40px; \
+            height: 10px; background-color: red; }\
+            </style></head><body><div class=\"outer\">x<div class=\"inner\">i</div></div></body></html>";
+        let dl = render(html, (400.0, 200.0));
+        let rect = dl
+            .items
+            .iter()
+            .find_map(|item| match item {
+                DisplayItem::Rect { rect, color } if color.r == 255 => Some(*rect),
+                _ => None,
+            })
+            .expect("absolute rectangle");
+        assert!((rect.x - 18.0).abs() < 1.0, "{rect:?}");
+        assert!((rect.y - 28.0).abs() < 1.0, "{rect:?}");
+    }
+
+    #[test]
+    fn absolute_position_respects_right_and_auto_margins() {
+        let html = "<!DOCTYPE html><html><head><style>\
+            .outer { position: relative; width: 200px; height: 40px; } \
+            .inner { position: absolute; right: 10px; width: 40px; height: 10px; \
+            background-color: red; } \
+            .center { position: absolute; left: 0; right: 0; width: 40px; height: 10px; \
+            margin: auto; background-color: green; }\
+            </style></head><body><div class=\"outer\">x<div class=\"inner\">i</div>\
+            <div class=\"center\">c</div></div></body></html>";
+        let dl = render(html, (400.0, 200.0));
+        let red = dl
+            .items
+            .iter()
+            .find_map(|item| match item {
+                DisplayItem::Rect { rect, color } if color.r == 255 && color.g == 0 => Some(*rect),
+                _ => None,
+            })
+            .expect("right-anchored rect");
+        let green = dl
+            .items
+            .iter()
+            .find_map(|item| match item {
+                DisplayItem::Rect { rect, color } if color.g > 0 && color.r == 0 => Some(*rect),
+                _ => None,
+            })
+            .expect("centered rect");
+        assert!((red.x + red.w - 198.0).abs() < 1.0, "{red:?}");
+        assert!((green.x - 88.0).abs() < 1.0, "{green:?}");
+    }
+
+    #[test]
+    fn absolute_position_paints_after_static_and_wins_hit_test() {
+        let html = "<!DOCTYPE html><html><head><style>\
+            .outer { position: relative; width: 100px; height: 30px; background-color: blue; } \
+            .inner { position: absolute; left: 0; top: 0; width: 30px; height: 10px; \
+            background-color: red; }\
+            </style></head><body><div class=\"outer\">x<div class=\"inner\">i</div></div></body></html>";
+        let dl = render(html, (300.0, 100.0));
+        let red_index = dl
+            .items
+            .iter()
+            .position(|item| matches!(item, DisplayItem::Rect { color, .. } if color.r == 255))
+            .expect("red rect");
+        let blue_index = dl.items.iter().position(|item| {
+            matches!(item, DisplayItem::Rect { color, .. } if color.b > 0 && color.r == 0)
+        }).expect("blue rect");
+        assert!(
+            red_index > blue_index,
+            "positioned content paints after in-flow content"
+        );
+        let overlapping = dl.hits.hit(15.0, 12.0).expect("overlapping hit");
+        let outer_only = dl.hits.hit(60.0, 12.0).expect("outer-only hit");
+        assert_ne!(
+            overlapping, outer_only,
+            "absolute box must own the overlapping hit"
+        );
     }
 
     #[test]

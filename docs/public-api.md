@@ -30,7 +30,8 @@ API: it exposes `info`, `render`, `script`, `window`, `fetch`, `wasm`,
 Crate dependency direction is described in `ARCHITECTURE.md` §3. No
 public API was removed in the stabilization milestone; additive changes
 are `Raster::try_paint`, `Tree::can_append`, `document.title`, the
-box-model fields of `ComputedStyle`, and — in the next milestone —
+box-model fields of `ComputedStyle`, `inset_specified`/`margin_auto`,
+`Value::MarginAuto`, and — in the next milestone —
 `JsLimits`/`JsRuntime::with_limits`, `DocumentSecurity` with the
 `*_with_security` rendering entry points, and `RedirectPolicy` with
 `Fetcher::fetch_with_redirects`, `CancelToken`, `StoragePartition`, and

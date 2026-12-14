@@ -52,7 +52,8 @@ The root element inherits from the initial style, not from nothing:
 | `width`, `height` | no | auto | computed = used | `px`, `%`, `em`, `rem`; auto fills available width / uses content height. Percentages use the shell-supplied containing block (ADR-0041). |
 | `min-width`, `max-width`, `min-height`, `max-height` | no | none | computed = used | Same unit set; applied as clamps in layout (ADR-0041). |
 | `overflow` | no | visible | computed = used | `visible`, `hidden`, `auto`, `scroll`; non-visible values clip descendants. `auto`/`scroll` do not yet scroll (ADR-0043). |
-| `position`, `top`, `right`, `bottom`, `left` | no | static, 0 | computed = used | `relative` shifts paint without changing flow; `absolute` is parsed but treated as static (ADR-0045). |
+| `position`, `top`, `right`, `bottom`, `left` | no | static, 0 | computed = used | `relative` shifts paint without changing flow; `absolute` uses the nearest positioned ancestor's padding box, resolved insets and document-order paint pass (ADR-0047). `fixed`/`sticky` fail soft to static. |
+| `margin: auto`, `margin-*: auto` | no | 0 | computed = used | Auto margins center absolutely positioned boxes with both insets and a definite size; mixed auto/length shorthands are ignored (ADR-0047). |
 | `border-width`, `border-color` | no | 0 / transparent | computed = used | Phase v0.1.0: uniform px width and one color; affects geometry and paints a border rectangle behind the background. No per-side widths or `border` shorthand. |
 | `box-sizing` | no | content-box | computed = used | `content-box` / `border-box` only; declared width/height interpretation per ADR-0031. |
 | `gap` | no | 0 | computed = used | A single length (two-value syntax uses the first token) with `px`/`%`/`em`/`rem`, applied between flex/grid items. `column-gap`/`row-gap` longhands remain unsupported. |
