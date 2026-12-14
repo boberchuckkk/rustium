@@ -136,6 +136,15 @@ boa_engine = { version = "0.22", default-features = false }
 # MIT/Apache-2.0, MSRV 1.86, no unsafe in Rustium code. No WASI, no JIT.
 wasmi = { version = "2", default-features = true }
 
+# Software window presentation fallback (ADR-0059, P7-6). Used only by
+# the diagnostic/browser app when no wgpu adapter is available;
+# engine crates never see it. MIT OR Apache-2.0, no telemetry.
+softbuffer = "0.4"
+
+# Windows executable resources (icon/version) for release builds
+# (ADR-0059, P7-6). Build-time only, app crate only.
+winres = "0.1"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"

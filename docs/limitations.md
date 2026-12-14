@@ -37,8 +37,10 @@ or is absent; nothing below is presented as working.
 - The diagnostic window (`window` command) has keyboard-first
   chrome (ADR-0055): address entry via Ctrl+L shown in the title,
   no drawn widgets or tabs; back/forward reload the URL (no
-  back-forward cache); without a GPU adapter the window exits
-  instead of falling back.
+  back-forward cache); without a GPU adapter the window falls back
+  to software presentation (ADR-0059). Release binaries are
+  unsigned (SmartScreen warns); packaging is
+  `scripts/package-windows.ps1` (zip; MSI only when WiX present).
 - Navigation: `PageSession::load_url` fetches http(s) documents
   with redirects and response-header CSP (ADR-0053, P7-0); bodies
   decode as UTF-8 lossy (no charset handling). Subresources load

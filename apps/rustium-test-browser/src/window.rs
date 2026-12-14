@@ -30,7 +30,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{WindowAttributes, WindowId};
 
-use rustium_layout::Size;
+use rustium_layout::{DisplayList, Size};
 use rustium_platform::{WindowHost, WinitWindow};
 use rustium_renderer::GpuRenderer;
 use rustium_shell::{NavigationHistory, PageSession, Profile};
@@ -65,7 +65,7 @@ pub fn run(input: &str, width: f32, height: f32) -> Result<(), String> {
         source,
         requested: Size { width, height },
         window: None,
-        renderer: None,
+        presenter: None,
         session: None,
         profile,
         jar,
@@ -89,6 +89,63 @@ struct ChromeState {
     alt: bool,
 }
 
+/// Frame presentation backend for the window (ADR-0059).
+enum Presenter {
+    Gpu(Box<GpuRenderer<'static>>),
+    Software(SoftPresenter),
+}
+
+/// Software presenter: paints the display list with the CPU raster
+/// and blits the viewport-sized crop through softbuffer.
+struct SoftPresenter {
+    // Declaration order matters: surface drops before context.
+    surface: softbuffer::Surface<&'static WinitWindow, &'static WinitWindow>,
+    #[allow(dead_code)]
+    _context: softbuffer::Context<&'static WinitWindow>,
+}
+
+impl SoftPresenter {
+    fn new(host: &'static WinitWindow) -> Result<Self, String> {
+        let context = softbuffer::Context::new(host).map_err(|e| e.to_string())?;
+        let surface = softbuffer::Surface::new(&context, host).map_err(|e| e.to_string())?;
+        Ok(Self {
+            surface,
+            _context: context,
+        })
+    }
+
+    fn present(&mut self, list: &DisplayList, viewport: Size) -> Result<(), String> {
+        use std::num::NonZeroU32;
+
+        let raster = rustium_renderer::Raster::paint(list, viewport);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let width = (viewport.width.max(0.0) as u32).min(raster.width()).max(1);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let height = (viewport.height.max(0.0) as u32)
+            .min(raster.height())
+            .max(1);
+        self.surface
+            .resize(
+                NonZeroU32::new(width).expect("width is positive"),
+                NonZeroU32::new(height).expect("height is positive"),
+            )
+            .map_err(|e| e.to_string())?;
+        let mut buffer = self.surface.buffer_mut().map_err(|e| e.to_string())?;
+        let pixels = raster.pixels();
+        let stride = raster.width() as usize;
+        let width_usize = width as usize;
+        for y in 0..height as usize {
+            for x in 0..width_usize {
+                let i = (y * stride + x) * 4;
+                buffer[y * width_usize + x] = (u32::from(pixels[i]) << 16)
+                    | (u32::from(pixels[i + 1]) << 8)
+                    | u32::from(pixels[i + 2]);
+            }
+        }
+        buffer.present().map_err(|e| e.to_string())
+    }
+}
+
 /// What the application layer must do for one key press.
 enum KeyAction {
     None,
@@ -109,8 +166,9 @@ struct App {
     /// The leaked window host (`'static` so the renderer's surface can
     /// borrow it for the process lifetime).
     window: Option<&'static WinitWindow>,
-    /// The GPU renderer attached to that window.
-    renderer: Option<GpuRenderer<'static>>,
+    /// GPU presenter, or software fallback when no adapter exists
+    /// (ADR-0059).
+    presenter: Option<Presenter>,
     /// The live page with its persistent script runtime.
     session: Option<PageSession>,
     /// On-disk profile (cookies + history, ADR-0058).
@@ -437,13 +495,18 @@ impl App {
             width: width as f32,
             height: height as f32,
         };
-        if let Err(err) = self
-            .renderer
-            .as_mut()
-            .expect("renderer exists with window")
-            .present(window, session.display_list(), viewport)
-        {
-            Self::fail(&format!("presenting: {err}"));
+        match self.presenter.as_mut() {
+            Some(Presenter::Gpu(renderer)) => {
+                if let Err(err) = renderer.present(window, session.display_list(), viewport) {
+                    Self::fail(&format!("presenting: {err}"));
+                }
+            }
+            Some(Presenter::Software(soft)) => {
+                if let Err(err) = soft.present(session.display_list(), viewport) {
+                    Self::fail(&format!("presenting (software): {err}"));
+                }
+            }
+            None => {}
         }
     }
 }
@@ -516,11 +579,22 @@ impl ApplicationHandler for App {
             Err(err) => Self::fail(&format!("creating the window: {err}")),
         };
         let host: &'static WinitWindow = Box::leak(Box::new(WinitWindow::new(window)));
-        let renderer = match GpuRenderer::for_window(host) {
-            Ok(renderer) => renderer,
-            Err(err) => Self::fail(&format!("initializing the GPU renderer: {err}")),
+        let presenter = match GpuRenderer::for_window(host) {
+            Ok(renderer) => Presenter::Gpu(Box::new(renderer)),
+            Err(gpu_error) => {
+                eprintln!(
+                    "warning: GPU renderer unavailable ({gpu_error}); \
+                     falling back to software presentation"
+                );
+                match SoftPresenter::new(host) {
+                    Ok(soft) => Presenter::Software(soft),
+                    Err(err) => Self::fail(&format!(
+                        "initializing presentation (gpu: {gpu_error}; software: {err})"
+                    )),
+                }
+            }
         };
-        self.renderer = Some(renderer);
+        self.presenter = Some(presenter);
         self.window = Some(host);
         self.rerender(self.requested);
         self.present();

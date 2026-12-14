@@ -79,3 +79,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0056| Form submission and POST fetching (P7-3)                       | Accepted |
 | ADR-0057| Script `fetch`, `location` and anchor navigation (P7-4)        | Accepted |
 | ADR-0058| On-disk profile persistence and fetch body timeout (P7-5)      | Accepted |
+| ADR-0059| Windows packaging and software presentation fallback (P7-6)    | Accepted |
