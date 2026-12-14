@@ -2698,7 +2698,9 @@ dependencies = [
  "rustium-shell",
  "rustium-storage",
  "rustium-style",
+ "rustium-svg",
  "rustium-text",
+ "rustium-wasm",
  "rustium-webapi",
  "tokio",
 ]

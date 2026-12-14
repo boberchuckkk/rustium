@@ -50,7 +50,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: GPU parity tests
-        env:
-          # Only run where a wgpu adapter is actually available.
-          RUSTIUM_GPU_TESTS: "1"
+        # The wgpu adapter gate is the `#[ignore]` attribute plus
+        # `--ignored`; no environment flag is required (ADR-0050).
         run: cargo test -p rustium-integration --test gpu_parity -- --ignored

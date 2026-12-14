@@ -11,6 +11,7 @@ const CRATE_VERSIONS: &[(&str, &str)] = &[
     ("rustium-css", rustium_css::VERSION),
     ("rustium-dom", rustium_dom::VERSION),
     ("rustium-html", rustium_html::VERSION),
+    ("rustium-image", rustium_image::VERSION),
     ("rustium-js", rustium_js::VERSION),
     ("rustium-layout", rustium_layout::VERSION),
     ("rustium-network", rustium_network::VERSION),
@@ -20,7 +21,9 @@ const CRATE_VERSIONS: &[(&str, &str)] = &[
     ("rustium-shell", rustium_shell::VERSION),
     ("rustium-storage", rustium_storage::VERSION),
     ("rustium-style", rustium_style::VERSION),
+    ("rustium-svg", rustium_svg::VERSION),
     ("rustium-text", rustium_text::VERSION),
+    ("rustium-wasm", rustium_wasm::VERSION),
     ("rustium-webapi", rustium_webapi::VERSION),
 ];
 

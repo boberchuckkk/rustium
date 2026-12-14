@@ -21,6 +21,7 @@ desktop.ini
 # Temporary files
 *.tmp
 *.bak
+/out.png
 
 # Rust backup files
 **/*.rs.bk
