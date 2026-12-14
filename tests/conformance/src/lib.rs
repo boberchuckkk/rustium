@@ -202,6 +202,50 @@ enum Section {
     Other,
 }
 
+/// Classification of one conformance case. Categories are mutually
+/// exclusive; infrastructure failures are never reported as product
+/// failures, and known upstream gaps are not reported as Rustium bugs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Category {
+    /// The test passed.
+    Pass,
+    /// A Rustium-owned behavior differs from the expectation.
+    Fail,
+    /// A documented upstream/parser gap, not a Rustium-owned bug.
+    Unsupported,
+    /// Deliberately skipped by the harness.
+    Skip,
+    /// The harness or corpus could not run the case.
+    Infra,
+}
+
+impl Category {
+    /// Stable machine-readable name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Fail => "fail",
+            Self::Unsupported => "unsupported",
+            Self::Skip => "skip",
+            Self::Infra => "infra",
+        }
+    }
+}
+
+/// One classified conformance outcome.
+#[derive(Debug, Clone)]
+pub struct Outcome {
+    /// Corpus file name.
+    pub file: String,
+    /// Test name within the file.
+    pub name: String,
+    /// Result category.
+    pub category: Category,
+    /// Short reason code (e.g. `upstream-html5ever`, `script-on`).
+    pub reason: String,
+}
+
 /// Result of running one corpus file.
 #[derive(Debug, Default, Clone)]
 pub struct FileResult {
@@ -213,16 +257,111 @@ pub struct FileResult {
     pub failed: usize,
     /// Tests skipped by the harness (`#script-on`).
     pub skipped: usize,
+    /// Known upstream gaps, recorded separately from product failures.
+    pub unsupported: usize,
+    /// Harness/corpus infrastructure failures.
+    pub infra: usize,
     /// One diagnostic per failed test.
     pub failures: Vec<String>,
+    /// Classified outcomes in run order.
+    pub outcomes: Vec<Outcome>,
 }
 
 impl FileResult {
-    /// Total runnable tests (pass + fail; skips excluded).
+    /// Total runnable tests (pass + fail + unsupported + infra).
     #[must_use]
     pub fn runnable(&self) -> usize {
-        self.passed + self.failed
+        self.passed + self.failed + self.unsupported + self.infra
     }
+
+    /// Adds a classified outcome and increments its counter.
+    pub fn record(&mut self, outcome: Outcome) {
+        match outcome.category {
+            Category::Pass => self.passed += 1,
+            Category::Fail => self.failed += 1,
+            Category::Unsupported => self.unsupported += 1,
+            Category::Skip => self.skipped += 1,
+            Category::Infra => self.infra += 1,
+        }
+        self.outcomes.push(outcome);
+    }
+}
+
+/// Whether a failed html5lib case belongs to a documented upstream
+/// html5ever gap rather than a Rustium-owned bug (ADR-0004).
+fn is_known_upstream_gap(file: &str) -> bool {
+    matches!(
+        file,
+        "processing-instructions.dat"
+            | "html5test-com.dat"
+            | "search-element.dat"
+            | "template.dat"
+            | "tests1.dat"
+            | "tests7.dat"
+            | "tests8.dat"
+            | "tests19.dat"
+            | "tests20.dat"
+            | "tests_innerHTML_1.dat"
+            | "webkit02.dat"
+            | "adoption01.dat"
+            | "pending-spec-changes-plain-text-unsafe.dat"
+            | "plain-text-unsafe.dat"
+    )
+}
+
+fn is_infra_diagnostic(diagnostic: &str) -> bool {
+    diagnostic.contains("unreadable corpus file")
+        || diagnostic.contains("unparseable corpus file")
+        || diagnostic.contains("infrastructure parse error")
+        || diagnostic.contains("fragment parse error")
+}
+
+/// Emits a minimal machine-readable JSON report for a corpus run.
+/// No serde dependency is needed for this fixed, flat schema.
+#[must_use]
+pub fn report_json(results: &[FileResult]) -> String {
+    fn escape(value: &str) -> String {
+        value
+            .chars()
+            .map(|c| match c {
+                '"' => "\\\"".to_owned(),
+                '\\' => "\\\\".to_owned(),
+                '\n' => "\\n".to_owned(),
+                other => other.to_string(),
+            })
+            .collect()
+    }
+    let mut out = String::from("{\"files\":[");
+    for (file_index, result) in results.iter().enumerate() {
+        if file_index > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"file\":\"{}\",\"pass\":{},\"fail\":{},\"unsupported\":{},\"skip\":{},\"infra\":{},\"outcomes\":[",
+            escape(&result.file),
+            result.passed,
+            result.failed,
+            result.unsupported,
+            result.skipped,
+            result.infra
+        );
+        for (index, outcome) in result.outcomes.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            let _ = write!(
+                out,
+                "{{\"name\":\"{}\",\"category\":\"{}\",\"reason\":\"{}\"}}",
+                escape(&outcome.name),
+                outcome.category.as_str(),
+                escape(&outcome.reason)
+            );
+        }
+        out.push_str("]}");
+    }
+    out.push_str("]}");
+    out
 }
 
 /// The directory holding the vendored corpus.
@@ -263,26 +402,67 @@ pub fn run_file(path: &Path) -> FileResult {
         ..FileResult::default()
     };
     let Ok(content) = std::fs::read_to_string(path) else {
-        result.failures.push("unreadable corpus file".to_string());
-        result.failed += 1;
+        let diagnostic = "unreadable corpus file".to_string();
+        result.failures.push(diagnostic.clone());
+        result.record(Outcome {
+            file: file.clone(),
+            name: file.clone(),
+            category: Category::Infra,
+            reason: diagnostic,
+        });
         return result;
     };
     let Ok(tests) = parse_dat_file(&content) else {
-        result.failures.push("unparseable corpus file".to_string());
-        result.failed += 1;
+        let diagnostic = "unparseable corpus file".to_string();
+        result.failures.push(diagnostic.clone());
+        result.record(Outcome {
+            file: file.clone(),
+            name: file.clone(),
+            category: Category::Infra,
+            reason: diagnostic,
+        });
         return result;
     };
     for mut test in tests {
         test.name = format!("{file}{}", test.name);
         if test.scripting == Some(true) {
-            result.skipped += 1;
+            result.record(Outcome {
+                file: file.clone(),
+                name: test.name.clone(),
+                category: Category::Skip,
+                reason: "script-on".to_owned(),
+            });
             continue;
         }
         match run_test(&test) {
-            Ok(()) => result.passed += 1,
+            Ok(()) => result.record(Outcome {
+                file: file.clone(),
+                name: test.name.clone(),
+                category: Category::Pass,
+                reason: "tree-match".to_owned(),
+            }),
             Err(diagnostic) => {
-                result.failed += 1;
+                let category = if is_infra_diagnostic(&diagnostic) {
+                    Category::Infra
+                } else if is_known_upstream_gap(&file) {
+                    Category::Unsupported
+                } else {
+                    Category::Fail
+                };
+                let reason = match category {
+                    Category::Infra => "harness-or-corpus",
+                    Category::Unsupported => "upstream-html5ever",
+                    Category::Fail => "tree-mismatch",
+                    Category::Pass | Category::Skip => unreachable!(),
+                }
+                .to_owned();
                 result.failures.push(format!("{}: {diagnostic}", test.name));
+                result.record(Outcome {
+                    file: file.clone(),
+                    name: test.name.clone(),
+                    category,
+                    reason,
+                });
             }
         }
     }

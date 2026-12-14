@@ -9,8 +9,9 @@ BSD-3-Clause (see the upstream `LICENSE.md`; reproduced in
 Excluded from this snapshot:
 
 - `scripted_*.dat` — the tests require script execution before tree
-  construction can be compared; Rustium has no script engine yet
-  (Phase 5+). They are re-added when scripting lands.
+  construction can be compared; the vendored tree harness runs with
+  `scripting_enabled = false` even though Rustium now has a script
+  engine. They are re-added when scripted tree construction is gated.
 - None of the remaining files is filtered by name; per-test `#script-on`
   sections and unsupported-feature cases are skipped by the harness and
   reported as skipped (see the recorded results document).

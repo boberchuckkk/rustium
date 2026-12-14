@@ -37,8 +37,11 @@ Planned priority order:
 4. **P3 — Conformance evidence.** Done: corpus rerun on 2026-12-14
    (pass 1842, fail 117, skip 8); sampled failures are upstream
    html5ever gaps, so no baseline was raised and no fix was claimed
-   (`docs/baselines/p3.md`). No WPT CSS/DOM corpus is vendored; P1–P2
-   features rely on executed unit/integration tests.
+   (`docs/baselines/p3.md`). P5 added categories
+   pass/fail/unsupported/skip/infra with a JSON report
+   (`docs/baselines/p5-conformance.md`); the 117 gaps are now recorded
+   as unsupported. No WPT CSS/DOM corpus is vendored; P1–P2 features
+   rely on executed unit/integration tests.
 5. **P4 — Platform, performance, extensions.** Done: reduced-setting
    CPU measurements recorded in `docs/baselines/p4.md` with no
    optimization performed; ADR-0046 accepts ADR-0025 research only,

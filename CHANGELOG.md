@@ -35,7 +35,9 @@ Keep a Changelog; versions follow Semantic Versioning.
 - Absolute positioning with containing blocks, document-order paint
   order and hit testing (ADR-0047); backend-neutral nested scrolling
   with wheel input in the diagnostic window (ADR-0048); measured
-  `measure()` hot-path improvement (ADR-0049).
+  `measure()` hot-path improvement (ADR-0049); conformance outcomes
+  reclassified into pass/fail/unsupported/skip/infra with a
+  machine-readable JSON report.
 - P4 measurements in `docs/baselines/p4.md`; no optimization performed.
   ADR-0046 defers extensions and the JS WebAssembly API, keeps wasmi
   without JIT, and records Android as untested/unsupported.

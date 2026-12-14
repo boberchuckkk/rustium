@@ -15,10 +15,14 @@ fn corpus_pass_rates_never_regress() {
     let mut total_passed = 0usize;
     let mut total_failed = 0usize;
     let mut total_skipped = 0usize;
+    let mut total_unsupported = 0usize;
+    let mut total_infra = 0usize;
     for result in &results {
         total_passed += result.passed;
         total_failed += result.failed;
         total_skipped += result.skipped;
+        total_unsupported += result.unsupported;
+        total_infra += result.infra;
         let _ = writeln!(
             report,
             "{:<32} pass {:>4} fail {:>4} skip {:>3}",
@@ -30,14 +34,15 @@ fn corpus_pass_rates_never_regress() {
     }
     let _ = writeln!(
         report,
-        "\nTOTAL pass {total_passed} fail {total_failed} skip {total_skipped}"
+        "\nTOTAL pass {total_passed} fail {total_failed} unsupported {total_unsupported} \
+         skip {total_skipped} infra {total_infra}"
     );
 
     // The full report is printed on failure; on success a one-line
     // summary keeps normal runs quiet.
     assert_eq!(
         results.iter().map(FileResult::runnable).sum::<usize>(),
-        total_passed + total_failed,
+        total_passed + total_failed + total_unsupported + total_infra,
         "internal tally mismatch\n{report}"
     );
 
@@ -59,6 +64,26 @@ fn corpus_pass_rates_never_regress() {
         regressions.is_empty(),
         "conformance regressions detected:\n{report}\n{regressions}"
     );
+}
+
+#[test]
+fn conformance_report_is_machine_readable() {
+    let results = run_corpus();
+    let report = rustium_conformance::report_json(&results);
+    assert!(report.starts_with("{\"files\":["));
+    assert!(report.ends_with("]}"));
+    for category in [
+        "\"pass\"",
+        "\"fail\"",
+        "\"unsupported\"",
+        "\"skip\"",
+        "\"infra\"",
+    ] {
+        assert!(report.contains(category), "missing {category}");
+    }
+    // Every outcome must name a category and a reason code.
+    assert!(report.contains("\"category\":\"unsupported\",\"reason\":\"upstream-html5ever\""));
+    assert!(report.contains("\"category\":\"skip\",\"reason\":\"script-on\""));
 }
 
 #[test]

@@ -96,7 +96,12 @@ pub fn run_css_cascade_file(path: &Path) -> FileResult {
     };
     let Ok(content) = std::fs::read_to_string(path) else {
         result.failures.push("unreadable corpus file".to_string());
-        result.failed += 1;
+        result.record(crate::Outcome {
+            file: file.clone(),
+            name: file.clone(),
+            category: crate::Category::Infra,
+            reason: "harness-or-corpus".to_owned(),
+        });
         return result;
     };
     let cases = match parse_cascade_cases(&content) {
@@ -105,7 +110,12 @@ pub fn run_css_cascade_file(path: &Path) -> FileResult {
             result
                 .failures
                 .push(format!("unparseable corpus file: {error}"));
-            result.failed += 1;
+            result.record(crate::Outcome {
+                file: file.clone(),
+                name: file.clone(),
+                category: crate::Category::Infra,
+                reason: "harness-or-corpus".to_owned(),
+            });
             return result;
         }
     };
@@ -114,18 +124,33 @@ pub fn run_css_cascade_file(path: &Path) -> FileResult {
         let document = match rustium_html::parse_document(&case.html) {
             Ok(document) => document,
             Err(error) => {
-                result.failed += 1;
                 result
                     .failures
                     .push(format!("{name}: infrastructure parse error: {error}"));
+                result.record(crate::Outcome {
+                    file: file.clone(),
+                    name: name.clone(),
+                    category: crate::Category::Infra,
+                    reason: "harness-or-corpus".to_owned(),
+                });
                 continue;
             }
         };
         match run_cascade_case(&document.tree, case) {
-            Ok(()) => result.passed += 1,
+            Ok(()) => result.record(crate::Outcome {
+                file: file.clone(),
+                name: name.clone(),
+                category: crate::Category::Pass,
+                reason: "assertions-match".to_owned(),
+            }),
             Err(diagnostic) => {
-                result.failed += 1;
                 result.failures.push(format!("{name}: {diagnostic}"));
+                result.record(crate::Outcome {
+                    file: file.clone(),
+                    name: name.clone(),
+                    category: crate::Category::Fail,
+                    reason: "assertion-mismatch".to_owned(),
+                });
             }
         }
     }
