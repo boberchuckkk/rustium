@@ -31,9 +31,15 @@ or is absent; nothing below is presented as working.
 
 - GPU compositor requires a wgpu adapter and is byte-identical to the
   software raster for tested display lists; DPR is treated as 1.
-- Images: PNG only, local/base64 data sources; no `srcset`,
-  animation or automatic network loading. Inline `<svg>` is a
-  separate minimal subset (below), not an `<img>` format.
+- Navigation: `PageSession::load_url` fetches http(s) documents
+  with redirects and response-header CSP (ADR-0053, P7-0); bodies
+  decode as UTF-8 lossy (no charset handling). Subresources do not
+  load yet: external `<script src>` still fails session
+  construction, `<link>` stylesheets are ignored, and network
+  images are not fetched (next milestone).
+- Images: PNG only, local/base64 data sources; no `srcset` or
+  animation. Inline `<svg>` is a separate minimal subset (below),
+  not an `<img>` format.
 - Inline SVG: owned minimal subset (ADR-0051, ADR-0052) —
   `rect`/`circle`/`ellipse`/`line`/`polyline`/`polygon`/`path`,
   solid fill/stroke, transforms, `viewBox`; presentation attributes

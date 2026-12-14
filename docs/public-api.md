@@ -40,7 +40,9 @@ the P1 Web APIs. `DisplayList` gained `scroll`, `base_items` and
 `item_owners` plus `scroll_by`/`set_scroll_offset`; `PageSession` gained
 `scroll_at`. `DisplayItem` gained the `Vector` variant and
 `DisplayList` gained `svg_diagnostics` with the SVG subset
-(ADR-0051/0052). `JsRuntime::new()` now applies a finite default loop
+(ADR-0051/0052). `PageSession` gained `load_url` and `url` for
+HTTP(S) navigation with redirects and response-header CSP
+(ADR-0053). `JsRuntime::new()` now applies a finite default loop
 budget. The first argument of script event listeners changed from a
 string to an `Event` object (ADR-0039); `event.type` is the migration
 path. See the CHANGELOG compatibility notes.

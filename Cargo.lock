@@ -2783,6 +2783,7 @@ dependencies = [
  "rustium-html",
  "rustium-image",
  "rustium-layout",
+ "rustium-network",
  "rustium-renderer",
  "rustium-security",
  "rustium-style",

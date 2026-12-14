@@ -73,3 +73,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0050| GPU parity gate is `#[ignore]`, not an environment flag      | Accepted |
 | ADR-0051| SVG rendering strategy and the `rustium-svg` spike scope     | Accepted |
 | ADR-0052| SVG spike outcome — owned subset via `DisplayItem::Vector`     | Accepted |
+| ADR-0053| Shell URL loading path (P7-0 navigation glue)                  | Accepted |

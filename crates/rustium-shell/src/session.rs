@@ -18,6 +18,9 @@ use crate::{DocumentSecurity, ScriptedPage, document_csp, inline_scripts};
 
 /// A live page with a persistent script runtime and painted snapshot.
 pub struct PageSession {
+    /// Final URL after redirects; `None` for in-memory documents
+    /// built from an HTML string (ADR-0053).
+    url: Option<String>,
     state: Rc<RefCell<DomState>>,
     runtime: ScriptRuntime,
     template_contents: std::collections::HashMap<rustium_dom::NodeId, rustium_dom::NodeId>,
@@ -31,9 +34,27 @@ pub struct PageSession {
 impl std::fmt::Debug for PageSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PageSession")
+            .field("url", &self.url)
             .field("script_errors", &self.script_errors.len())
             .finish_non_exhaustive()
     }
+}
+
+/// Escapes interpolated text for the error page (URLs and transport
+/// reasons are attacker-influenced strings).
+fn escape_html(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
 }
 
 impl PageSession {
@@ -72,6 +93,7 @@ impl PageSession {
         let template_contents = parsed.template_contents.clone();
         let page = Self::repaint_page(&runtime, &template_contents, viewport)?;
         Ok(Self {
+            url: None,
             state,
             runtime,
             template_contents,
@@ -81,6 +103,89 @@ impl PageSession {
             viewport,
             scroll_offsets: HashMap::new(),
         })
+    }
+
+    /// Loads `url` over HTTP(S) and builds a live session for the
+    /// fetched document (ADR-0053, P7-0 navigation glue).
+    ///
+    /// Redirects are followed (`RedirectPolicy::default()`, five
+    /// hops, per-hop policy checks). The session's security context
+    /// uses the **final** URL's origin and intersects the response
+    /// `Content-Security-Policy` headers with the document's meta
+    /// policy. Any HTTP status renders its body; the body decodes
+    /// as UTF-8 lossy (charset handling is future work).
+    ///
+    /// Fetch failures (invalid URL, policy denial, transport or
+    /// redirect errors) do not fail this call: they produce a
+    /// session over a local error page naming the URL and reason,
+    /// with `url()` still reporting the requested URL.
+    ///
+    /// # Errors
+    /// Returns [`rustium_core::Error`] only for infrastructure
+    /// failures inside session construction — currently a document
+    /// whose inline-script collection hard-fails (external
+    /// `<script src>` until subresource loading lands), or a paint
+    /// failure.
+    pub fn load_url(url: &str, viewport: Size) -> Result<Self> {
+        match Self::fetch_document(url) {
+            Ok((final_url, security, html)) => {
+                let mut session = Self::new_with_security(&html, viewport, security)?;
+                session.url = Some(final_url);
+                Ok(session)
+            }
+            Err(reason) => Self::error_page(url, &reason, viewport),
+        }
+    }
+
+    /// Fetches and security-wraps one document. The error string is
+    /// the human-readable reason shown on the error page.
+    fn fetch_document(
+        url: &str,
+    ) -> std::result::Result<(String, DocumentSecurity, String), String> {
+        let origin = rustium_security::Origin::parse(url).map_err(|error| error.to_string())?;
+        // Navigation fetch: the top-level document and its redirects
+        // (including cross-origin http→https upgrades) must load, so
+        // third-party blocking is off here; per-resource PEPs are
+        // applied by later milestones (ADR-0053 decision 2).
+        let policy = rustium_security::FetchPolicy::new(Some(origin.clone()), false);
+        let fetcher = rustium_network::Fetcher::new(policy).map_err(|error| error.to_string())?;
+        let response = fetcher
+            .fetch_with_redirects(
+                &rustium_network::Request::get(url),
+                rustium_network::RedirectPolicy::default(),
+            )
+            .map_err(|error| error.to_string())?;
+        let final_origin = rustium_security::Origin::parse(&response.url).unwrap_or(origin);
+        let security = DocumentSecurity::local_file()
+            .with_origin(final_origin)
+            .with_response_headers(&response.headers);
+        let html = String::from_utf8_lossy(&response.body).into_owned();
+        Ok((response.url, security, html))
+    }
+
+    /// Builds a session over a local error page (ADR-0053).
+    fn error_page(url: &str, reason: &str, viewport: Size) -> Result<Self> {
+        let html = format!(
+            "<!DOCTYPE html><html><head><title>Failed to load</title></head><body>\
+             <h1>Failed to load</h1><p>{}</p><p>{}</p></body></html>",
+            escape_html(url),
+            escape_html(reason)
+        );
+        let security = match rustium_security::Origin::parse(url) {
+            Ok(origin) => DocumentSecurity::local_file().with_origin(origin),
+            Err(_) => DocumentSecurity::local_file(),
+        };
+        let mut session = Self::new_with_security(&html, viewport, security)?;
+        session.url = Some(url.to_owned());
+        Ok(session)
+    }
+
+    /// The final URL this session loaded (`None` for documents built
+    /// from an HTML string). Error-page sessions report the
+    /// requested URL.
+    #[must_use]
+    pub fn url(&self) -> Option<&str> {
+        self.url.as_deref()
     }
 
     /// Returns the underlying DOM state (for diagnostics/tests).
@@ -312,5 +417,76 @@ mod tests {
         assert!(offset > 0.0);
         session.repaint(viewport).expect("repaint");
         assert_eq!(session.page.display_list.scroll[0].offset.1, offset);
+    }
+
+    fn page_texts(session: &PageSession) -> Vec<String> {
+        session
+            .page
+            .display_list
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                rustium_layout::DisplayItem::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn html_session_has_no_url() {
+        let session = PageSession::new(
+            "<p>hi</p>",
+            Size {
+                width: 200.0,
+                height: 100.0,
+            },
+        )
+        .expect("session");
+        assert_eq!(session.url(), None);
+    }
+
+    #[test]
+    fn load_url_invalid_url_renders_error_page() {
+        for url in ["ftp://example.com/file", "not a url"] {
+            let session = PageSession::load_url(
+                url,
+                Size {
+                    width: 300.0,
+                    height: 200.0,
+                },
+            )
+            .expect("session");
+            assert_eq!(session.url(), Some(url));
+            assert!(
+                page_texts(&session)
+                    .iter()
+                    .any(|t| t.contains("Failed to load")),
+                "error page for {url}: {:?}",
+                page_texts(&session)
+            );
+            assert_eq!(session.script_errors(), Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn load_url_connection_refused_renders_error_page() {
+        // Port 1 on loopback refuses immediately; no server is run.
+        let url = "http://127.0.0.1:1/";
+        let session = PageSession::load_url(
+            url,
+            Size {
+                width: 300.0,
+                height: 200.0,
+            },
+        )
+        .expect("session");
+        assert_eq!(session.url(), Some(url));
+        assert!(
+            page_texts(&session)
+                .iter()
+                .any(|t| t.contains("Failed to load")),
+            "{:?}",
+            page_texts(&session)
+        );
     }
 }
