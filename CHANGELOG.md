@@ -68,6 +68,9 @@ Keep a Changelog; versions follow Semantic Versioning.
 - Windows packaging and software presentation fallback when no wgpu
   adapter is available; unsigned release zip via
   `scripts/package-windows.ps1` (ADR-0059, P7-6).
+- Charset-aware decoding of fetched documents and subresource text:
+  BOM, response `Content-Type` charset and meta prescan determine the
+  encoding via the WHATWG Encoding Standard (`encoding_rs`, ADR-0060).
 - No version tag is associated with these changes.
 
 ### Changed
@@ -83,6 +86,11 @@ Keep a Changelog; versions follow Semantic Versioning.
   object instead of the event type string. Use `event.type` in existing
   handlers; `preventDefault()` and `stopPropagation()` now affect
   dispatch. Queries using `querySelectorAll` still return arrays.
+- **Compatibility note:** fetched documents and subresource text are
+  now decoded by determined encoding (BOM → `Content-Type` charset →
+  meta prescan, ADR-0060) instead of UTF-8-lossy. Undeclared bodies
+  that are valid UTF-8 are unchanged; undeclared invalid UTF-8 now
+  decodes as windows-1252 instead of producing U+FFFD replacements.
 
 ### Documentation
 

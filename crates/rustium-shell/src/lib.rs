@@ -18,6 +18,7 @@
 //! (parse → stylesheets → style recalc → layout → paint) for a static
 //! document. Incremental updates and scripting come later.
 
+pub(crate) mod encoding;
 pub mod history;
 pub(crate) mod loader;
 pub mod profile;

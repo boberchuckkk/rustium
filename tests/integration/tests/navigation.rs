@@ -54,6 +54,15 @@ fn red_dot_png() -> Vec<u8> {
     raster.encode_png().expect("png encode")
 }
 
+/// HTML body whose text is "Привет" encoded in windows-1251
+/// (bytes CF F0 E8 E2 E5 F2), for charset decoding tests (ADR-0060).
+fn cp1251_body(prefix: &str) -> Bytes {
+    let mut body = prefix.as_bytes().to_vec();
+    body.extend_from_slice(&[0xCF, 0xF0, 0xE8, 0xE2, 0xE5, 0xF2]);
+    body.extend_from_slice(b"</p></body></html>");
+    Bytes::from(body)
+}
+
 /// Loopback server with path routing:
 /// `/old` 302→`/new`, `/new` scripted body, `/csp` scripted body with
 /// `script-src 'none'`, anything else 404 with a body.
@@ -123,6 +132,23 @@ impl Router {
                                                 "script-src 'none'".into(),
                                             )],
                                             Bytes::from_static(SCRIPTED_BODY.as_bytes()),
+                                        ),
+                                        "/cp1251-header" => (
+                                            StatusCode::OK,
+                                            vec![(
+                                                "content-type".into(),
+                                                "text/html; charset=windows-1251".into(),
+                                            )],
+                                            cp1251_body(
+                                                "<!DOCTYPE html><html><body><p>",
+                                            ),
+                                        ),
+                                        "/cp1251-meta" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            cp1251_body(
+                                                "<!DOCTYPE html><html><head><meta charset=\"windows-1251\"></head><body><p>",
+                                            ),
                                         ),
                                         "/new" => (
                                             StatusCode::OK,
@@ -628,5 +654,29 @@ fn submit_prevent_default_blocks_navigation() {
     assert_eq!(
         session.url(),
         Some(format!("{}/prevent", server.base).as_str())
+    );
+}
+
+#[test]
+fn navigation_header_charset_decodes_windows_1251() {
+    let server = Router::start();
+    let session =
+        PageSession::load_url(&format!("{}/cp1251-header", server.base), VIEWPORT).expect("load");
+    assert!(
+        page_texts(&session).iter().any(|t| t.contains("Привет")),
+        "{:?}",
+        page_texts(&session)
+    );
+}
+
+#[test]
+fn navigation_meta_charset_decodes_windows_1251() {
+    let server = Router::start();
+    let session =
+        PageSession::load_url(&format!("{}/cp1251-meta", server.base), VIEWPORT).expect("load");
+    assert!(
+        page_texts(&session).iter().any(|t| t.contains("Привет")),
+        "{:?}",
+        page_texts(&session)
     );
 }

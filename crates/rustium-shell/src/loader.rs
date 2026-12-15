@@ -181,7 +181,7 @@ impl Loader {
             return Ok(cached.clone());
         }
         let response = self.fetch(absolute_url)?;
-        let text = String::from_utf8_lossy(&response.body).into_owned();
+        let text = crate::encoding::decode_text(&response.body, &response.headers);
         self.text_cache
             .insert(absolute_url.to_owned(), text.clone());
         Ok(text)

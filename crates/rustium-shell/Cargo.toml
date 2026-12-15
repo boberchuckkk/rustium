@@ -20,6 +20,7 @@ rustium-security = { workspace = true }
 rustium-storage = { workspace = true }
 rustium-webapi = { workspace = true }
 url = { workspace = true }
+encoding_rs = { workspace = true }
 
 [lints]
 workspace = true

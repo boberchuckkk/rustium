@@ -60,6 +60,7 @@ A dependency may be added only when all of the following hold:
 | `tokio`     | `rustium-network`  | **Adopted 2026-11-18 (ADR-0013)**: async runtime (1.54.1, MIT, MSRV 1.85) used only behind the synchronous `Fetcher` facade; one worker thread, created explicitly, no background tasks. ADR-0035 adds the `macros` feature (existing crate, `tokio-macros`, MIT) for `select!`-based cancellation. |
 | `http-body-util` | `rustium-network` | **Adopted 2026-11-18 (ADR-0013)**: body collection helpers (0.1.5, MIT); no I/O of its own. |
 | `url`       | `rustium-security`, `rustium-storage`, `rustium-network` | **Adopted 2026-11-18 (ADR-0013)**: WHATWG URL parser (2.5.8, MIT OR Apache-2.0); used for scheme/host/port validation before any network, cookie or CSP decision. Phase 8 made `rustium_security::Origin::parse` the single conversion point (ADR-0014); ADR-0034 adds relative `Location` resolution in the network crate. |
+| `encoding_rs` | `rustium-shell` | **Adopted 2026-12-15 (ADR-0060)**: Mozilla reference implementation of the WHATWG Encoding Standard (0.8.44, `(MIT OR Apache-2.0) AND BSD-3-Clause` — all allow-listed in `deny.toml`), pure Rust, no I/O/network/telemetry surface. Owns label aliasing (e.g. `iso-8859-1` → windows-1252) and legacy decode algorithms; Rustium owns the determination order (BOM → header → meta prescan) and where decoding applies. MSRV 1.88 < workspace 1.91. |
 
 ## 3a-1. Vendored font assets
 

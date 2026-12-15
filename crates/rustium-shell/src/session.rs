@@ -479,7 +479,7 @@ impl PageSession {
             .with_origin(final_origin)
             .with_response_headers(&response.headers)
             .with_block_third_party(true);
-        let html = String::from_utf8_lossy(&response.body).into_owned();
+        let html = crate::encoding::decode_document(&response.body, &response.headers);
         Ok((response.url, security, html))
     }
 

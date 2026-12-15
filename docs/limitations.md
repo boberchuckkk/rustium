@@ -46,7 +46,11 @@ or is absent; nothing below is presented as working.
   `scripts/package-windows.ps1` (zip; MSI only when WiX present).
 - Navigation: `PageSession::load_url` fetches http(s) documents
   with redirects and response-header CSP (ADR-0053, P7-0); bodies
-  decode as UTF-8 lossy (no charset handling). Subresources load
+  decode by determined encoding — BOM, `Content-Type` charset, then
+  a `<meta>` prescan of the first 1024 bytes (ADR-0060); undeclared
+  valid UTF-8 is preserved, undeclared invalid bytes decode as
+  windows-1252. Subresource text (CSS/JS) uses BOM/header only;
+  script `fetch().text()` remains UTF-8. Subresources load
   in navigation sessions (ADR-0054): external stylesheets, classic
   scripts and PNG images fetch with CSP checks and cookies;
   failures are per-resource `load_errors`. Still absent: `<base

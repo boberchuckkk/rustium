@@ -80,6 +80,13 @@ criterion = "0.7"
 # correctness; Rustium owns the DOM the sink builds.
 html5ever = "0.40"
 
+# WHATWG Encoding decoding (ADR-0060, adopted 2026-12-15). Mozilla's
+# reference implementation of the Encoding Standard (0.8.35), MIT OR
+# Apache-2.0, pure Rust, no network/telemetry surface. Maps labels to
+# canonical encodings and decodes legacy single-byte/multi-byte
+# encodings; Rustium owns when decoding happens (shell loader).
+encoding_rs = "0.8"
+
 # PNG encoding (Phase 1 raster output). De-facto standard pure-Rust PNG
 # codec, actively maintained (0.18.1, 2026-02-14), MIT OR Apache-2.0,
 # no network surface. Used for test/inspection output only, never runtime.
