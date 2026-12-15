@@ -149,6 +149,39 @@ pub(crate) fn document_csp(tree: &Tree) -> CspPolicy {
     CspPolicy::default()
 }
 
+/// Effective document base URL (ADR-0061): the first `<base>`
+/// element with an `href` attribute in tree order, resolved against
+/// `fallback` (the final document URL for fetched documents). Later
+/// `<base>` elements are ignored, matching the HTML standard; an
+/// unparseable first href falls back to `fallback`. Without any
+/// `<base>`, returns `fallback`; without a fallback only an absolute
+/// href resolves.
+pub(crate) fn document_base_url(tree: &Tree, fallback: Option<&str>) -> Option<String> {
+    for node in tree.descendants(tree.document()) {
+        if tree
+            .element(node)
+            .is_none_or(|element| element.local_name != "base")
+        {
+            continue;
+        }
+        let Some(href) = tree.attribute(node, "href") else {
+            continue;
+        };
+        let href = href.trim();
+        let resolved = match fallback {
+            Some(base) => url::Url::parse(base)
+                .ok()
+                .and_then(|base| base.join(href).ok()),
+            None => url::Url::parse(href).ok(),
+        };
+        return match resolved {
+            Some(url) => Some(url.to_string()),
+            None => fallback.map(str::to_owned),
+        };
+    }
+    fallback.map(str::to_owned)
+}
+
 /// Resolves image sources without any automatic network access
 /// (ADR-0017): `data:image/png;base64,...` and local paths relative to
 /// a base directory. `http(s)` sources are rejected explicitly.
@@ -452,6 +485,42 @@ mod tests {
         assert!(resolver.resolve("/etc/passwd").is_err());
         assert!(resolver.resolve("http://example.com/x.png").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn document_base_url_first_base_wins_and_falls_back() {
+        let parsed = rustium_html::parse_document(
+            "<html><head><base href=\"/other/\"><base href=\"/ignored/\"></head></html>",
+        )
+        .expect("parse");
+        assert_eq!(
+            document_base_url(&parsed.tree, Some("https://example.com/a/b.html")).as_deref(),
+            Some("https://example.com/other/")
+        );
+
+        let parsed = rustium_html::parse_document("<html><body>text</body></html>").expect("parse");
+        assert_eq!(
+            document_base_url(&parsed.tree, Some("https://example.com/a/b.html")).as_deref(),
+            Some("https://example.com/a/b.html")
+        );
+
+        let parsed =
+            rustium_html::parse_document("<html><head><base href=\"http://[::1\"></head></html>")
+                .expect("parse");
+        assert_eq!(
+            document_base_url(&parsed.tree, Some("https://example.com/a/b.html")).as_deref(),
+            Some("https://example.com/a/b.html")
+        );
+        assert_eq!(document_base_url(&parsed.tree, None), None);
+
+        let parsed = rustium_html::parse_document(
+            "<html><head><base href=\"https://cdn.example/assets/\"></head></html>",
+        )
+        .expect("parse");
+        assert_eq!(
+            document_base_url(&parsed.tree, None).as_deref(),
+            Some("https://cdn.example/assets/")
+        );
     }
 
     #[test]

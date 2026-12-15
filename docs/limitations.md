@@ -53,9 +53,11 @@ or is absent; nothing below is presented as working.
   script `fetch().text()` remains UTF-8. Subresources load
   in navigation sessions (ADR-0054): external stylesheets, classic
   scripts and PNG images fetch with CSP checks and cookies;
-  failures are per-resource `load_errors`. Still absent: `<base
-  href>`, stylesheet `media` filtering, CSS `@import`, module
-  scripts, non-PNG images. HTML-string sessions still do not load
+  failures are per-resource `load_errors`. The first `<base href>`
+  retargets relative resolution for subresources, script `fetch`
+  and anchor/`location` navigation (ADR-0061). Still absent:
+  stylesheet `media` filtering, CSS `@import`, module scripts,
+  non-PNG images. HTML-string sessions still do not load
   subresources (external `<script src>` is a hard error there).
 - Images: PNG only, local/base64 data sources; no `srcset` or
   animation. Inline `<svg>` is a separate minimal subset (below),

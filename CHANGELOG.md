@@ -71,6 +71,10 @@ Keep a Changelog; versions follow Semantic Versioning.
 - Charset-aware decoding of fetched documents and subresource text:
   BOM, response `Content-Type` charset and meta prescan determine the
   encoding via the WHATWG Encoding Standard (`encoding_rs`, ADR-0060).
+- `<base href>` support: the first `<base>` element retargets relative
+  resolution for subresources, script `fetch` and anchor/`location`
+  navigation, while `location.href` still reports the document URL
+  (ADR-0061).
 - No version tag is associated with these changes.
 
 ### Changed

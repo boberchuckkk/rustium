@@ -1,7 +1,9 @@
 //! Subresource loading for navigation sessions (ADR-0054, P7-1).
 //!
-//! A [`Loader`] is created per navigation session from the final
-//! document URL, the document origin and the effective CSP. It
+//! A [`Loader`] is created per navigation session from the effective
+//! document base URL (`<base href>` if present, else the final
+//! document URL; ADR-0061), the document origin and the effective
+//! CSP. It
 //! fetches stylesheets, classic scripts and images through
 //! `rustium-network`'s `Fetcher` with the document's fetch policy
 //! (third-party subresources blocked, CSP attached), wires cookies

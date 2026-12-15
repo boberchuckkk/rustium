@@ -310,11 +310,17 @@ impl PageSession {
         let security = security.with_meta_csp(&document_csp(&parsed.tree));
         let state = Rc::new(RefCell::new(DomState::new(parsed.tree.clone())));
         let mut runtime = ScriptRuntime::with_policy(Rc::clone(&state), security.dom_policy())?;
+        // <base href> retargets relative resolution (ADR-0061); the
+        // fallback is the final document URL for fetched documents.
+        let effective_base = crate::document_base_url(
+            &parsed.tree,
+            loader_base.as_ref().map(|(url, _)| url.as_str()),
+        );
         let loader = match loader_base {
             Some((base_url, jar)) => {
                 runtime.set_document_url(Some(base_url.clone()));
                 let loader = crate::loader::Loader::new(
-                    base_url,
+                    effective_base.clone().unwrap_or(base_url),
                     security.origin().clone(),
                     security.csp().clone(),
                     jar,
@@ -328,6 +334,7 @@ impl PageSession {
             }
             None => None,
         };
+        runtime.set_document_base_url(effective_base);
         let mut load_errors = Vec::new();
         let script_sources = match &loader {
             Some(cell) => {
@@ -380,8 +387,8 @@ impl PageSession {
     /// hops, per-hop policy checks). The session's security context
     /// uses the **final** URL's origin and intersects the response
     /// `Content-Security-Policy` headers with the document's meta
-    /// policy. Any HTTP status renders its body; the body decodes
-    /// as UTF-8 lossy (charset handling is future work).
+    /// policy. Any HTTP status renders its body, decoded by
+    /// determined charset (ADR-0060).
     ///
     /// Fetch failures (invalid URL, policy denial, transport or
     /// redirect errors) do not fail this call: they produce a

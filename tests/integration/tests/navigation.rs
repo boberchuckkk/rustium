@@ -192,6 +192,38 @@ impl Router {
                                                     .as_ref(),
                                             ),
                                         ),
+                                        "/basepage" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><head><base href=\"/other/\"><script src=\"app.js\"></script></head><body><p id=\"s\">initial</p></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/other/app.js" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"document.getElementById('s').textContent = 'base loaded';"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/baseanchor" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><head><base href=\"/other/\"></head><body><a href=\"target\">go</a></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/other/target" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><body><p>arrived via base</p></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
                                         "/imgpage" => (
                                             StatusCode::OK,
                                             vec![],
@@ -676,6 +708,40 @@ fn navigation_meta_charset_decodes_windows_1251() {
         PageSession::load_url(&format!("{}/cp1251-meta", server.base), VIEWPORT).expect("load");
     assert!(
         page_texts(&session).iter().any(|t| t.contains("Привет")),
+        "{:?}",
+        page_texts(&session)
+    );
+}
+
+#[test]
+fn base_href_retargets_subresource_resolution() {
+    let server = Router::start();
+    let session =
+        PageSession::load_url(&format!("{}/basepage", server.base), VIEWPORT).expect("load");
+    assert!(
+        page_texts(&session)
+            .iter()
+            .any(|t| t.contains("base loaded")),
+        "{:?}",
+        page_texts(&session)
+    );
+}
+
+#[test]
+fn base_href_retargets_anchor_navigation() {
+    let server = Router::start();
+    let mut session =
+        PageSession::load_url(&format!("{}/baseanchor", server.base), VIEWPORT).expect("load");
+    let anchor = find_by_tag(&session, "a");
+    click_center(&mut session, anchor);
+    assert_eq!(
+        session.url(),
+        Some(format!("{}/other/target", server.base).as_str())
+    );
+    assert!(
+        page_texts(&session)
+            .iter()
+            .any(|t| t.contains("arrived via base")),
         "{:?}",
         page_texts(&session)
     );

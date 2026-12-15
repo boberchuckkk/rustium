@@ -81,3 +81,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0058| On-disk profile persistence and fetch body timeout (P7-5)      | Accepted |
 | ADR-0059| Windows packaging and software presentation fallback (P7-6)    | Accepted |
 | ADR-0060| Charset-aware decoding of fetched text                           | Accepted |
+| ADR-0061| `<base href>` retargets relative resolution                        | Accepted |

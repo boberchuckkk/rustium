@@ -59,6 +59,10 @@ pub struct DomState {
     /// Final document URL for relative resolution (ADR-0057);
     /// `None` for HTML-string documents.
     document_url: Option<String>,
+    /// Effective base from `<base href>` (ADR-0061). When set, it is
+    /// the resolution base for navigations; `location.href` still
+    /// reports `document_url`. `None` means "use `document_url`".
+    document_base_url: Option<String>,
     /// Navigation queued by `location` assignment or an anchor
     /// default action, consumed by the shell (ADR-0057).
     pending_navigation: Option<String>,
@@ -90,6 +94,7 @@ impl DomState {
             timers: Vec::new(),
             next_timer_id: 1,
             document_url: None,
+            document_base_url: None,
             pending_navigation: None,
         }
     }
@@ -767,7 +772,10 @@ fn anchor_navigation(state: &Rc<RefCell<DomState>>, target: NodeId) -> Option<St
             (
                 href,
                 borrowed.tree.parent(node),
-                borrowed.document_url.clone(),
+                borrowed
+                    .document_base_url
+                    .clone()
+                    .or_else(|| borrowed.document_url.clone()),
             )
         };
         if let Some(href) = href {
@@ -854,7 +862,11 @@ impl DomBridge {
                 "locationNavigate" => {
                     let target = arg_str(args, 0, "location")?;
                     let mut state = self.state.borrow_mut();
-                    if let Some(absolute) = resolve_href(state.document_url.as_deref(), &target) {
+                    let base = state
+                        .document_base_url
+                        .as_deref()
+                        .or(state.document_url.as_deref());
+                    if let Some(absolute) = resolve_href(base, &target) {
                         state.pending_navigation = Some(absolute);
                     }
                     return Ok(Value::Undefined);
@@ -1549,6 +1561,12 @@ impl ScriptRuntime {
     /// references (ADR-0057).
     pub fn set_document_url(&mut self, url: Option<String>) {
         self.state.borrow_mut().document_url = url;
+    }
+
+    /// Sets the effective `<base href>` resolution base (ADR-0061).
+    /// `location.href` still reports the document URL.
+    pub fn set_document_base_url(&mut self, url: Option<String>) {
+        self.state.borrow_mut().document_base_url = url;
     }
 
     /// Takes a navigation queued by a `location` assignment or an
@@ -2283,6 +2301,25 @@ mod tests {
             Some("https://example.com/c".to_owned())
         );
         assert_eq!(runtime.take_pending_navigation(), None);
+    }
+
+    #[test]
+    fn location_assignment_resolves_against_document_base_url() {
+        let mut runtime = runtime();
+        runtime.set_document_url(Some("https://example.com/a/b.html".to_owned()));
+        runtime.set_document_base_url(Some("https://example.com/other/".to_owned()));
+        runtime.execute("location.href = 'c';").expect("script");
+        assert_eq!(
+            runtime.take_pending_navigation(),
+            Some("https://example.com/other/c".to_owned())
+        );
+        // The getter still reports the document URL, not the base.
+        runtime
+            .execute(
+                "if (location.href !== 'https://example.com/a/b.html') \
+                 { throw new Error('href reports document url'); }",
+            )
+            .expect("href getter");
     }
 
     #[test]
