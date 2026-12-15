@@ -1,55 +1,66 @@
-# Next milestone (after v0.1.0)
+# Next milestone (after P7 Personal Browser MVP closeout)
 
-The authoritative assessment, risk register and acceptance criteria are in
-`docs/audit/NEXT_MILESTONE_AUDIT.md`. Nothing below is claimed as
-implemented unless explicitly marked as already verified.
+Updated 2026-12-15 (P7 closeout). The authoritative assessment, risk
+register and acceptance criteria are in
+`docs/audit/NEXT_MILESTONE_AUDIT.md` and
+`docs/audit/PERSONAL_BROWSER_MVP_AUDIT.md` (P7 verdict in §12).
+Nothing below is claimed as implemented unless explicitly marked as
+already verified.
 
-Already verified:
+Already verified (recorded in ADRs, baselines and executed tests):
 
-- desktop CI green on Windows/Linux/macOS (run `48621911266`);
-- GPU parity 6/6 locally with a wgpu adapter, opt-in in CI;
-- `cargo test --workspace -j 1`, clippy `-D warnings` and fmt gates green
-  at v0.1.0.
+- P0–P4 (ADR-0032–0049): JS execution budget, CSP response headers,
+  bounded redirects, fetch cancellation, partitioned storage,
+  blocking `cargo-deny` CI job; deterministic timers, `classList`,
+  script-visible `Event`, inline `style` bridge; CSS relative units,
+  flex wrap/grow/shrink, overflow clipping, named grid areas,
+  absolute positioning and nested scrolling; conformance rerun
+  1842 pass / 117 fail / 8 skip (`docs/baselines/p3.md`); P4 CPU
+  measurements with no optimization performed (`docs/baselines/p4.md`).
+- P5–P6 (ADR-0050–0052): conformance outcomes classified as
+  pass/fail/unsupported/skip/infra with a machine-readable JSON report
+  (`docs/baselines/p5-conformance.md`, `p5-perf.md`); GPU parity gate
+  is `#[ignore]`-based; inline SVG subset via the `rustium-svg` crate
+  and display-list vector geometry.
+- P7 Personal Browser MVP (ADR-0053–0059, P7-0…P7-6): shell URL
+  loading with redirects and response-header CSP; automatic
+  subresources with cookies; first window with keyboard-first chrome,
+  history and document scrolling; GET/POST form submission; script
+  `fetch`/`location`/anchor navigation; on-disk profile persistence
+  for cookies and history; Windows packaging script and software
+  presentation fallback. Loopback integration evidence lives in
+  `tests/integration/tests/navigation.rs` and `network.rs`.
+- Local gates re-run at P7 closeout on 2026-12-15; results recorded
+  in `docs/baselines/p7-closeout.md`. Desktop CI definition
+  (fmt/clippy/test/fuzz, blocking `cargo-deny`, opt-in GPU parity)
+  is in `.github/workflows/ci.yml`.
 
-Planned priority order:
+Candidate priorities after P7 (not yet approved as a stage; pick one
+at a time, each needs ADR + tests + baseline):
 
-1. **P0 — documentation reconciliation and trust boundaries.** Correct the
-   inconsistencies listed in the audit; JavaScript execution budget is
-   done (ADR-0032, finite Boa `RuntimeLimits`, no thread termination);
-   CSP response headers are wired into the PEPs (ADR-0033); bounded
-   redirect following with per-hop PEP checks is done (ADR-0034);
-   explicit fetch cancellation is done (ADR-0035); origin-scoped
-   documents and partitioned storage are done (ADR-0036); `cargo-deny`
-   is a blocking CI job.
-2. **P1 — DOM/Web APIs.** Done: deterministic timers (ADR-0037),
-   `classList`/`children`/`NodeList`/`insertBefore`/`remove` (ADR-0038),
-   script-visible `Event` with working `preventDefault`/
-   `stopPropagation` (ADR-0039), and the inline `style` bridge
-   (ADR-0040). The listener argument change is recorded as a
-   compatibility note in ADR-0039 and the CHANGELOG.
-3. **P2 — CSS/layout.** Done: relative units and min/max sizes
-   (ADR-0041), row flex grow/shrink/basis/wrap (ADR-0042) and overflow
-   clipping (ADR-0043), named grid areas with dense packing (ADR-0044)
-   and relative positioning (ADR-0045). Remaining: named grid lines,
-   absolute positioning, scrolling/scrollbars and column wrapping.
-   Every item needs tests, WPT evidence where applicable and updated
-   baselines.
-4. **P3 — Conformance evidence.** Done: corpus rerun on 2026-12-14
-   (pass 1842, fail 117, skip 8); sampled failures are upstream
-   html5ever gaps, so no baseline was raised and no fix was claimed
-   (`docs/baselines/p3.md`). P5 added categories
-   pass/fail/unsupported/skip/infra with a JSON report
-   (`docs/baselines/p5-conformance.md`); the 117 gaps are now recorded
-   as unsupported. No WPT CSS/DOM corpus is vendored; P1–P2 features
-   rely on executed unit/integration tests.
-5. **P4 — Platform, performance, extensions.** Done: reduced-setting
-   CPU measurements recorded in `docs/baselines/p4.md` with no
-   optimization performed; ADR-0046 accepts ADR-0025 research only,
-   defers implementation, keeps wasmi per ADR-0029 and adds no JIT or
-   JS `WebAssembly` global. Android remains blocked without a device or
-   emulator test and is not claimed.
+1. **Navigation/subresource completeness.** Still absent per
+   `docs/limitations.md`: `<base href>`, charset decoding of document
+   and subresource bodies (currently UTF-8 lossy), CSS `@import`,
+   stylesheet `media` filtering, module scripts, non-PNG images.
+2. **Web Storage and JS history APIs.** `localStorage`/
+   `sessionStorage` and the script-visible `history` API are absent;
+   profile persistence (ADR-0058) covers cookies and browsing
+   history only.
+3. **CSS/layout breadth.** Media queries, `calc()`, custom
+   properties, transforms, `position: fixed|sticky`, `z-index`/
+   stacking contexts, table layout, scrollbars, named grid lines and
+   column wrapping remain absent.
+4. **Text.** No shaping/kerning, no complex scripts, no UAX #14 line
+   breaking, no `vertical-align` (embedded Go Regular only).
+5. **Rendering performance.** No damage tracking or incremental
+   compositing; every frame is a full re-render.
+6. **Deferred platform/security.** Process isolation/sandbox,
+   extensions implementation (research only, ADR-0025/0046), Android
+   backend, release code signing, JS `WebAssembly` global and WASI
+   remain out of scope until separately evidenced.
 
-Explicit non-goals for this milestone: no new release/version tag, no
-engine rewrite, no placeholder APIs, no unjustified dependencies, no
-`unsafe` carve-out, no compatibility claims without executed tests, and no
-Android or JIT support claims before evidence exists.
+Explicit non-goals carried over: no new release/version tag without a
+separate decision, no engine rewrite, no placeholder APIs, no
+unjustified dependencies, no `unsafe` carve-out, no compatibility
+claims without executed tests, and no Android or JIT support claims
+before evidence exists.

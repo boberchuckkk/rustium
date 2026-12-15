@@ -41,6 +41,33 @@ Keep a Changelog; versions follow Semantic Versioning.
 - P4 measurements in `docs/baselines/p4.md`; no optimization performed.
   ADR-0046 defers extensions and the JS WebAssembly API, keeps wasmi
   without JIT, and records Android as untested/unsupported.
+- P5 baselines recorded (`docs/baselines/p5-conformance.md`,
+  `p5-perf.md`); GPU parity gate is `#[ignore]`-based and coverage is
+  kept in lockstep (ADR-0050).
+- Inline SVG subset in the new `rustium-svg` crate: `rect`, `circle`,
+  `ellipse`, `line`, `polyline`, `polygon`, `path`, solid fill/stroke,
+  transforms and `viewBox`, painted as display-list vector geometry;
+  skipped constructs are reported in `DisplayList::svg_diagnostics`
+  (ADR-0051, ADR-0052).
+- Personal Browser MVP shell path (P7-0/P7-1): `PageSession::load_url`
+  fetches documents with redirects, response-header CSP and a real
+  document origin; navigation sessions load subresources automatically
+  (external stylesheets, classic scripts, PNG images) with CSP checks
+  and cookies (ADR-0053, ADR-0054).
+- First window and forms (P7-2/P7-3): keyboard-first chrome (Ctrl+L
+  address entry), back/forward/reload, whole-document scrolling and
+  keyboard input in fields; GET and POST (urlencoded) form submission
+  with unified click activation and `preventDefault` respected
+  (ADR-0055, ADR-0056).
+- Script navigation and profile persistence (P7-4/P7-5): synchronous
+  script `fetch` (GET/POST, `connect-src` checked), `location`
+  assignment and anchor clicks queue shell navigations; cookies and
+  browsing history persist in the on-disk profile under
+  `%LOCALAPPDATA%\Rustium`, and fetch body reads are bounded
+  (ADR-0057, ADR-0058).
+- Windows packaging and software presentation fallback when no wgpu
+  adapter is available; unsigned release zip via
+  `scripts/package-windows.ps1` (ADR-0059, P7-6).
 - No version tag is associated with these changes.
 
 ### Changed
@@ -61,6 +88,12 @@ Keep a Changelog; versions follow Semantic Versioning.
 
 - Next-milestone audit and reconciliation of CI, `cargo-deny`, box-model,
   conformance and security claims.
+- P7 closeout reconciliation (2026-12-15): this changelog,
+  `docs/next-milestone.md` and `ROADMAP.md` updated through ADR-0059;
+  P7 MVP acceptance verdict recorded in
+  `docs/audit/PERSONAL_BROWSER_MVP_AUDIT.md` §12. Note: roadmap
+  "Phase 7" (networking and storage, ADR-0013) is distinct from the
+  P7 Personal Browser MVP chain (ADR-0053–0059).
 
 ## v0.1.0 — 2026-12-10 (public technical release)
 

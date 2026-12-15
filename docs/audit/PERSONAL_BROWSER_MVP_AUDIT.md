@@ -269,3 +269,28 @@ CSS-модули (`type=module`, rAF, MutationObserver — только если
 печатает в поля, скроллит, возвращается назад, перезапускает
 приложение и находит куки/историю на месте — при этом ни один
 шаг не требует cargo, консоли или ручных обходных путей.
+
+## 12. Вердикт P7 closeout (2026-12-15)
+
+Метод: только доказательство в репозитории — ADR-0053…0059,
+loopback-интеграционные тесты (`tests/integration/tests/navigation.rs`,
+`network.rs`), `docs/limitations.md` и локальный прогон gates
+(`docs/baselines/p7-closeout.md`). Непроверенное помечено честно.
+
+| Пункт критерия §265 | Доказательство | Вердикт |
+| --- | --- | --- |
+| Открыть URL документации/блога | `load_url` с редиректами и CSP (ADR-0053); `navigation_follows_redirects_records_final_url_and_runs_scripts`, `navigation_404_body_still_renders` | Подтверждено на loopback |
+| Внешние стили и картинки | P7-1 (ADR-0054); `external_stylesheet_applies_background`, `network_image_reaches_display_list` | Подтверждено на loopback |
+| Клик по ссылкам | Anchor-навигация (ADR-0057); `anchor_click_navigates_to_target` | Подтверждено |
+| Поиск по сайту (GET-форма) | P7-3 (ADR-0056); `form_get_submit_via_enter_navigates_with_encoded_query`, `submit_prevent_default_blocks_navigation` | Подтверждено |
+| Печать в поля | Клавиатурный ввод в окне (ADR-0055) + тесты форм на уровне сессии | Реализовано; интерактивный ввод в окне не зафиксирован отдельным automated-тестом |
+| Скролл документа | ADR-0055, вложенный скролл ADR-0048 (`overflow: auto\|scroll`) | Реализовано; шаг «125 % DPI» из acceptance P7-2 не доказан: DPR трактуется как 1, скроллбары отсутствуют (`limitations.md`) |
+| Назад | История окна (ADR-0055); back/forward перезагружают URL, back-forward cache нет | Подтверждено с оговоркой |
+| Перезапуск: куки и история на месте | Профиль на диске (ADR-0058); `cookies_round_trip_through_shared_jar` | Подтверждено |
+| Без cargo/консоли: установка → запуск | `scripts/package-windows.ps1` (неподписанный zip; MSI только при наличии WiX), software-fallback без wgpu (ADR-0059) | **Не проверено**: запуск на чистой Windows 10/11 без Rust в репозитории не зафиксирован; артефакт `dist/` не отслеживается git |
+
+Итог: цепочка P7-0…P7-6 кодово завершена, не-цели P7 (§11) соблюдены
+(нет вкладок, sandbox, расширений, video/canvas). Два acceptance-шага
+— чистая установка на Windows и 125 % DPI — остаются недоказанными и
+не заявляются выполненными. Следующий функциональный этап выбирается
+из кандидатов в `docs/next-milestone.md` отдельным решением.

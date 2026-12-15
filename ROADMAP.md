@@ -260,6 +260,11 @@ review documented (`docs/js-security.md`). Engine: Boa 0.22, zero
 
 Status: done (2026-11-18, ADR-0013).
 
+Note: this roadmap "Phase 7" (networking and storage) is distinct
+from the later "P7" Personal Browser MVP chain (ADR-0053–0059,
+steps P7-0…P7-6), which built the first desktop window on top of it.
+See `docs/audit/PERSONAL_BROWSER_MVP_AUDIT.md` §11–§12.
+
 Exit criteria: met — all automated network tests use a local loopback
 server (no real external requests in CI); resource-loading benchmark
 suite recorded (`docs/baselines/phase7.md`).
@@ -308,10 +313,14 @@ against the implementation and recorded in the same baseline (one item
 
 ## Phase 9+ — Web platform breadth
 
-Status (2026-11-30, ADRs 0015–0023): **flex, grid (gap + spanning),
-PNG images, hit-testing, accessibility groundwork, `querySelector` and
-forms groundwork slices done**; the remaining bullets below are future
-work.
+Status (2026-12-15, ADRs 0015–0023, plus P5/P6/P7 closeout
+ADR-0050–0059): **flex, grid (gap + spanning), PNG images,
+hit-testing, accessibility groundwork, `querySelector`, forms
+groundwork, inline SVG subset, and the P7 Personal Browser MVP chain
+(P7-0…P7-6: URL loading, subresources, first window, form submission,
+script fetch/navigation, profile persistence, Windows packaging)
+done**; the remaining bullets below are future work. See
+`docs/audit/PERSONAL_BROWSER_MVP_AUDIT.md` §12 for the P7 verdict.
 
 - [done] Flex and grid layout subsets: `display: flex` (row/column,
   `justify-content`, `align-items`) and `display: grid` (equal columns,
@@ -328,12 +337,22 @@ work.
 - [done] Web API breadth: `document.querySelector`, `querySelectorAll` (`docs/baselines/phase9-webapi.md`, `docs/baselines/phase9-selector-all.md`).
 - [done] Forms groundwork: scripted clicks and input value (`docs/baselines/phase9-forms.md`).
 - [done] Persistent PageSession + pointer input in `window` (`docs/baselines/phase9-session.md`).
-- [future] Images/media (`srcset`, SVG, animation), forms submission/validation,
+- [future] Images/media breadth (`srcset`, animation; the inline SVG
+  subset itself is done, ADR-0051/0052), forms validation (submission
+  itself is done, P7-3/ADR-0056),
 - Web API breadth per usage priority; WebAssembly execution via the
   `rustium-js` abstraction boundary.
 - [done] WebAssembly execution: wasmi 2.0.5 interpreter via
   `rustium-wasm` (no WASI, fuel metered), `docs/baselines/phase9-wasm.md`.
 - [done] Checkbox/radio state with scripted clicks (`docs/baselines/phase9-controls.md`).
+- [done] Inline SVG subset: owned minimal subset in `rustium-svg`,
+  display-list vector geometry (ADR-0051, ADR-0052).
+- [done] Personal Browser MVP chain P7-0…P7-6: shell URL loading with
+  redirects/CSP, automatic subresources with cookies, first window
+  with history and document scrolling, GET/POST forms, script
+  `fetch`/`location`/anchor navigation, on-disk profile persistence,
+  Windows packaging with software fallback (ADR-0053–0059;
+  `docs/baselines/p7-closeout.md`).
 - [done] Chrome Web Extensions research and design ADR (not implemented)
   (`docs/adr/0025-chrome-extensions-research.md`).
 - Chrome Web Extensions implementation; Android platform backend once desktop stable.
