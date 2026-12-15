@@ -76,11 +76,18 @@ impl Loader {
     /// absolute http(s) results are fetchable; everything else
     /// (other schemes, malformed references) returns `None`.
     pub(crate) fn resolve(&self, reference: &str) -> Option<String> {
+        Self::resolve_against(reference, &self.base_url)
+    }
+
+    /// Like [`Self::resolve`], but against an explicit base URL —
+    /// used for `@import`, whose references resolve against the
+    /// importing stylesheet's URL, not the document's (ADR-0062).
+    pub(crate) fn resolve_against(reference: &str, base_url: &str) -> Option<String> {
         let reference = reference.trim();
         if reference.is_empty() {
             return None;
         }
-        let base = url::Url::parse(&self.base_url).ok()?;
+        let base = url::Url::parse(base_url).ok()?;
         let joined = base.join(reference).ok()?;
         match joined.scheme() {
             "http" | "https" => Some(joined.to_string()),
@@ -205,9 +212,67 @@ impl Loader {
     }
 }
 
+/// Maximum `@import` expansion depth; deeper imports are diagnostics.
+const MAX_IMPORT_DEPTH: usize = 16;
+
+/// Parses one stylesheet and expands its unconditional `@import`s
+/// depth-first: imported sheets land before the importing sheet's own
+/// rules, matching cascade order. Import references resolve against
+/// the importing sheet's URL (`sheet_url`), or the document base for
+/// inline `<style>` text. Imports cyclic along the current expansion
+/// stack, and imports beyond [`MAX_IMPORT_DEPTH`], are diagnostics,
+/// not fatal (ADR-0062).
+fn expand_stylesheet(
+    loader: &mut Loader,
+    css: &str,
+    sheet_url: Option<&str>,
+    stack: &mut Vec<String>,
+    errors: &mut Vec<String>,
+) -> Vec<Stylesheet> {
+    let mut parsed = rustium_css::parse(css);
+    let base = sheet_url.map_or_else(|| loader.base_url.clone(), str::to_owned);
+    let mut expanded = Vec::new();
+    for import in &parsed.imports {
+        if stack.len() >= MAX_IMPORT_DEPTH {
+            errors.push(format!(
+                "@import {import:?} exceeds depth {MAX_IMPORT_DEPTH}; skipped"
+            ));
+            continue;
+        }
+        let Some(absolute) = Loader::resolve_against(import, &base) else {
+            errors.push(format!(
+                "@import {import:?} cannot be resolved against {base}"
+            ));
+            continue;
+        };
+        if stack.contains(&absolute) {
+            errors.push(format!("@import {absolute} is cyclic; skipped"));
+            continue;
+        }
+        match loader.fetch_text(&absolute) {
+            Ok(text) => {
+                stack.push(absolute.clone());
+                expanded.extend(expand_stylesheet(
+                    loader,
+                    &text,
+                    Some(&absolute),
+                    stack,
+                    errors,
+                ));
+                stack.pop();
+            }
+            Err(reason) => errors.push(format!("@import {absolute} failed to load: {reason}")),
+        }
+    }
+    parsed.imports.clear();
+    expanded.push(parsed);
+    expanded
+}
+
 /// Collects stylesheets in document order: `<style>` text (as
 /// before) interleaved with fetched `<link rel=stylesheet>` sheets
-/// at their cascade positions. Failed sheets are diagnostics, not
+/// at their cascade positions, with unconditional `@import`s
+/// expanded (ADR-0062). Failed sheets are diagnostics, not
 /// fatal. `media` attributes are not filtered (no media queries in
 /// the engine yet — every stylesheet link loads).
 pub(crate) fn collect_stylesheets(
@@ -230,7 +295,13 @@ pub(crate) fn collect_stylesheets(
                     .iter()
                     .filter_map(|&child| tree.text(child))
                     .collect();
-                sheets.push(rustium_css::parse(&text));
+                sheets.extend(expand_stylesheet(
+                    loader,
+                    &text,
+                    None,
+                    &mut Vec::new(),
+                    &mut errors,
+                ));
             }
             "link" => {
                 let is_stylesheet = tree.attribute(node, "rel").is_some_and(|rel| {
@@ -249,7 +320,13 @@ pub(crate) fn collect_stylesheets(
                         loader.base_url
                     )),
                     Some(absolute) => match loader.fetch_text(&absolute) {
-                        Ok(css) => sheets.push(rustium_css::parse(&css)),
+                        Ok(css) => sheets.extend(expand_stylesheet(
+                            loader,
+                            &css,
+                            Some(&absolute),
+                            &mut Vec::new(),
+                            &mut errors,
+                        )),
                         Err(reason) => {
                             errors.push(format!("stylesheet {absolute} failed to load: {reason}"));
                         }

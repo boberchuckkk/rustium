@@ -1,6 +1,6 @@
 # Rustium — known limitations
 
-Current through ADR-0059 (P7-6, 2026-12-15). The v0.1.0 tag remains
+Current through ADR-0062 (2026-12-15). The v0.1.0 tag remains
 a historical baseline; the entries below describe current HEAD.
 
 This list is intentionally explicit. Unsupported behavior fails loudly
@@ -55,9 +55,11 @@ or is absent; nothing below is presented as working.
   scripts and PNG images fetch with CSP checks and cookies;
   failures are per-resource `load_errors`. The first `<base href>`
   retargets relative resolution for subresources, script `fetch`
-  and anchor/`location` navigation (ADR-0061). Still absent:
-  stylesheet `media` filtering, CSS `@import`, module scripts,
-  non-PNG images. HTML-string sessions still do not load
+  and anchor/`location` navigation (ADR-0061). Unconditional CSS
+  `@import` expands recursively, resolved against each importing
+  sheet's URL, with cycle/depth diagnostics (ADR-0062). Still
+  absent: stylesheet `media` filtering, conditioned `@import`
+  (media/supports/layer), module scripts, non-PNG images. HTML-string sessions still do not load
   subresources (external `<script src>` is a hard error there).
 - Images: PNG only, local/base64 data sources; no `srcset` or
   animation. Inline `<svg>` is a separate minimal subset (below),

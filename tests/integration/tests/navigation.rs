@@ -167,6 +167,67 @@ impl Router {
                                                 b"p { background-color: #ff0000; }".as_ref(),
                                             ),
                                         ),
+                                        "/importpage" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><head><link rel=\"stylesheet\" href=\"/assets/main.css\"></head><body><p>imported</p></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/assets/main.css" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"@import \"theme.css\";".as_ref(),
+                                            ),
+                                        ),
+                                        "/assets/theme.css" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"@import \"deep.css\";".as_ref(),
+                                            ),
+                                        ),
+                                        "/assets/deep.css" | "/order/theme.css" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"p { background-color: #00ff00; }".as_ref(),
+                                            ),
+                                        ),
+                                        "/importorder" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><head><link rel=\"stylesheet\" href=\"/order/main.css\"></head><body><p>ordered</p></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/order/main.css" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"@import \"theme.css\"; p { background-color: #ff0000; }"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/cyclepage" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><head><link rel=\"stylesheet\" href=\"/cycle.css\"></head><body><p>cyclic</p></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/cycle.css" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"@import \"cycle.css\"; p { background-color: #0000ff; }"
+                                                    .as_ref(),
+                                            ),
+                                        ),
                                         "/scripted-ext" => (
                                             StatusCode::OK,
                                             vec![],
@@ -744,5 +805,90 @@ fn base_href_retargets_anchor_navigation() {
             .any(|t| t.contains("arrived via base")),
         "{:?}",
         page_texts(&session)
+    );
+}
+
+fn painted_color(session: &PageSession, color: Color) -> bool {
+    session
+        .display_list()
+        .items
+        .iter()
+        .any(|item| matches!(item, DisplayItem::Rect { color: painted, .. } if *painted == color))
+}
+
+#[test]
+fn css_import_chain_resolves_relative_to_each_sheet() {
+    let server = Router::start();
+    let session =
+        PageSession::load_url(&format!("{}/importpage", server.base), VIEWPORT).expect("load");
+    assert_eq!(
+        session.load_errors(),
+        Vec::<String>::new(),
+        "{:?}",
+        session.load_errors()
+    );
+    assert!(
+        painted_color(
+            &session,
+            Color {
+                r: 0,
+                g: 255,
+                b: 0,
+                a: 255
+            }
+        ),
+        "deep imported sheet must reach the cascade"
+    );
+}
+
+#[test]
+fn css_import_rules_precede_importing_sheet_rules() {
+    let server = Router::start();
+    let session =
+        PageSession::load_url(&format!("{}/importorder", server.base), VIEWPORT).expect("load");
+    assert_eq!(
+        session.load_errors(),
+        Vec::<String>::new(),
+        "{:?}",
+        session.load_errors()
+    );
+    assert!(
+        painted_color(
+            &session,
+            Color {
+                r: 255,
+                g: 0,
+                b: 0,
+                a: 255
+            }
+        ),
+        "importing sheet's later rule must win over the imported one"
+    );
+}
+
+#[test]
+fn css_import_cycle_is_diagnostic_not_hang() {
+    let server = Router::start();
+    let session =
+        PageSession::load_url(&format!("{}/cyclepage", server.base), VIEWPORT).expect("load");
+    assert!(
+        session
+            .load_errors()
+            .iter()
+            .any(|error| error.contains("cyclic")),
+        "{:?}",
+        session.load_errors()
+    );
+    assert!(
+        painted_color(
+            &session,
+            Color {
+                r: 0,
+                g: 0,
+                b: 255,
+                a: 255
+            }
+        ),
+        "cyclic sheet's own rules must still apply"
     );
 }

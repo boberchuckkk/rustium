@@ -314,6 +314,10 @@ pub struct Rule {
 /// A parsed stylesheet.
 #[derive(Debug, Clone, Default)]
 pub struct Stylesheet {
+    /// Unconditional `@import` targets, in source order (ADR-0062).
+    /// Conditioned imports (media/supports/layer) are not recorded:
+    /// the engine cannot evaluate their conditions yet.
+    pub imports: Vec<String>,
     /// Rules in source order.
     pub rules: Vec<Rule>,
     /// Number of top-level rules skipped because they could not be parsed.
@@ -1015,7 +1019,49 @@ pub fn parse(text: &str) -> Stylesheet {
     let clean = strip_comments(text);
 
     let mut rest = clean.as_str();
-    while let Some(open) = rest.find('{') {
+    // `@import` is honored only before any other construct except
+    // `@charset` (CSS cascade rules). Conditioned imports (media /
+    // supports / layer) are unsupported: counted as ignored rules and
+    // not recorded, because their conditions cannot be evaluated yet.
+    let mut seen_construct = false;
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        if rest.starts_with('@') {
+            let semicolon = rest.find(';');
+            let open = rest.find('{');
+            if let Some(end) = semicolon.filter(|end| open.is_none_or(|open| *end < open)) {
+                if handle_at_statement(&rest[..end], &mut sheet, seen_construct) {
+                    seen_construct = true;
+                }
+                rest = &rest[end + 1..];
+                continue;
+            }
+            if let Some(open) = open {
+                // Block at-rule (`@media`, `@font-face`, ...):
+                // skip the whole block, as before.
+                let after_open = &rest[open + 1..];
+                let Some(close) = find_matching_brace(after_open) else {
+                    sheet.ignored_rules += 1;
+                    break;
+                };
+                sheet.ignored_rules += 1;
+                seen_construct = true;
+                rest = &after_open[close + 1..];
+                continue;
+            }
+            handle_at_statement(rest, &mut sheet, seen_construct);
+            break;
+        }
+
+        let Some(open) = rest.find('{') else {
+            // Trailing garbage that never opened a block.
+            sheet.ignored_rules += 1;
+            break;
+        };
+        seen_construct = true;
         let selector_text = rest[..open].trim();
         let after_open = &rest[open + 1..];
         let Some(close) = find_matching_brace(after_open) else {
@@ -1025,8 +1071,7 @@ pub fn parse(text: &str) -> Stylesheet {
         let body = &after_open[..close];
         rest = &after_open[close + 1..];
 
-        // At-rules and anything unsupported: skip the whole block.
-        if selector_text.starts_with('@') || selector_text.is_empty() {
+        if selector_text.is_empty() {
             sheet.ignored_rules += 1;
             continue;
         }
@@ -1079,11 +1124,65 @@ pub fn parse(text: &str) -> Stylesheet {
             declarations,
         });
     }
-    if !rest.trim().is_empty() {
-        // Trailing garbage that never opened a block.
-        sheet.ignored_rules += 1;
-    }
     sheet
+}
+
+/// Handles one `;`-terminated at-rule statement (the text before the
+/// `;`, or trailing text with no terminator). Returns whether the
+/// statement counts as a construct that disqualifies later `@import`
+/// rules: only `@charset` and `@import` itself do not.
+fn handle_at_statement(statement: &str, sheet: &mut Stylesheet, seen_construct: bool) -> bool {
+    let name_end = statement[1..]
+        .find(|c: char| c.is_ascii_whitespace() || c == '(')
+        .map_or(statement.len(), |index| index + 1);
+    let name = statement[1..name_end].to_ascii_lowercase();
+    match name.as_str() {
+        "charset" => false,
+        "import" => {
+            match parse_import_url(&statement[name_end..]) {
+                Some(url) if !seen_construct => sheet.imports.push(url),
+                _ => sheet.ignored_rules += 1,
+            }
+            false
+        }
+        _ => {
+            sheet.ignored_rules += 1;
+            true
+        }
+    }
+}
+
+/// Extracts the target of an unconditional `@import` statement tail
+/// (`"x.css"` / `'x.css'` / `url(x.css)` in quoted or bare form).
+/// Returns `None` for malformed statements and for conditioned
+/// imports (anything left after the URL), which this engine cannot
+/// yet evaluate.
+fn parse_import_url(rest: &str) -> Option<String> {
+    let rest = rest.trim_start();
+    let (url, remainder) = if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("url(") {
+        let close = rest.find(')')?;
+        (
+            rest[4..close]
+                .trim()
+                .trim_matches(|c: char| c == '"' || c == '\''),
+            &rest[close + 1..],
+        )
+    } else if rest.starts_with('"') || rest.starts_with('\'') {
+        let quote = rest.chars().next()?;
+        let end = rest[1..].find(quote)?;
+        (&rest[1..=end], &rest[end + 2..])
+    } else {
+        return None;
+    };
+    if !remainder.trim().is_empty() {
+        return None;
+    }
+    let url = url.trim();
+    if url.is_empty() {
+        None
+    } else {
+        Some(url.to_owned())
+    }
 }
 
 /// Finds the index of the ``}`` matching the `{` that was just consumed,
@@ -1120,6 +1219,35 @@ mod tests {
         let mut all = selectors(text);
         assert_eq!(all.len(), 1, "expected exactly one selector: {text}");
         all.remove(0)
+    }
+
+    #[test]
+    fn import_statements_are_recorded_before_rules() {
+        let sheet = parse("@import \"a.css\"; @import url(b.css); p { color: red; }");
+        assert_eq!(sheet.imports, vec!["a.css".to_owned(), "b.css".to_owned()]);
+        assert_eq!(sheet.rules.len(), 1);
+        assert_eq!(sheet.ignored_rules, 0);
+    }
+
+    #[test]
+    fn import_after_a_rule_is_ignored() {
+        let sheet = parse("p { color: red; } @import \"a.css\";");
+        assert_eq!(sheet.imports, Vec::<String>::new());
+        assert_eq!(sheet.rules.len(), 1);
+    }
+
+    #[test]
+    fn conditioned_import_is_not_recorded() {
+        let sheet = parse("@import \"a.css\" screen; p { color: red; }");
+        assert_eq!(sheet.imports, Vec::<String>::new());
+        assert_eq!(sheet.rules.len(), 1);
+    }
+
+    #[test]
+    fn charset_statement_does_not_eat_following_rule() {
+        let sheet = parse("@charset \"utf-8\"; p { color: red; }");
+        assert_eq!(sheet.rules.len(), 1);
+        assert_eq!(sheet.ignored_rules, 0);
     }
 
     #[test]

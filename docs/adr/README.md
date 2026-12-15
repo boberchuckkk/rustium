@@ -82,3 +82,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0059| Windows packaging and software presentation fallback (P7-6)    | Accepted |
 | ADR-0060| Charset-aware decoding of fetched text                           | Accepted |
 | ADR-0061| `<base href>` retargets relative resolution                        | Accepted |
+| ADR-0062| CSS `@import` expansion in the shell loader                        | Accepted |

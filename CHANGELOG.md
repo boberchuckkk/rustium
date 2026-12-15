@@ -75,6 +75,11 @@ Keep a Changelog; versions follow Semantic Versioning.
   resolution for subresources, script `fetch` and anchor/`location`
   navigation, while `location.href` still reports the document URL
   (ADR-0061).
+- CSS `@import` expansion: unconditional imports are resolved against
+  the importing sheet's URL, fetched with cookies/CSP checks and
+  spliced into the cascade before the importing sheet's rules;
+  cycles and over-deep chains are diagnostics. Conditioned imports
+  (media/supports/layer) are not yet evaluated (ADR-0062).
 - No version tag is associated with these changes.
 
 ### Changed
