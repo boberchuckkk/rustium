@@ -65,7 +65,8 @@ pub struct RenderedPage {
 /// recovered from and reported in [`RenderedPage::parse_errors`].
 pub fn render_page(html: &str, viewport: Size) -> Result<RenderedPage> {
     let parsed = rustium_html::parse_document(html)?;
-    let stylesheets = rustium_html::stylesheets_from_document(&parsed);
+    let mut stylesheets = rustium_html::stylesheets_from_document(&parsed);
+    filter_media_rules(&mut stylesheets, viewport);
     let style_tree = rustium_style::recalc(&parsed.tree, &stylesheets);
     let display_list = rustium_layout::layout(&parsed.tree, &style_tree, viewport);
     let raster = rustium_renderer::Raster::try_paint(&display_list, viewport)?;
@@ -129,6 +130,24 @@ pub(crate) fn inline_scripts(tree: &Tree) -> std::result::Result<Vec<String>, ru
         }
     }
     Ok(scripts)
+}
+
+/// Drops rules whose `@media` condition does not match the screen
+/// medium at `viewport` (ADR-0063). The style cascade itself is
+/// media-agnostic; sheet assembly points filter with this helper.
+pub(crate) fn filter_media_rules(sheets: &mut [rustium_css::Stylesheet], viewport: Size) {
+    for sheet in sheets.iter_mut() {
+        sheet.rules.retain(|rule| {
+            rule.media.iter().all(|condition| {
+                rustium_css::media_matches(
+                    condition,
+                    rustium_css::MediaMedium::Screen,
+                    viewport.width,
+                    viewport.height,
+                )
+            })
+        });
+    }
 }
 
 /// Reads the first `<meta http-equiv="Content-Security-Policy">`
@@ -340,7 +359,8 @@ pub fn render_page_with_scripts_and_security(
     let tree = runtime.tree();
     let mut parsed_after = parsed.clone();
     parsed_after.tree = tree.clone();
-    let stylesheets = rustium_html::stylesheets_from_document(&parsed_after);
+    let mut stylesheets = rustium_html::stylesheets_from_document(&parsed_after);
+    filter_media_rules(&mut stylesheets, viewport);
     let style_tree = rustium_style::recalc_with_context(
         &tree,
         &stylesheets,
@@ -416,7 +436,8 @@ pub fn render_page_with_images_and_security(
     let tree = runtime.tree();
     let mut parsed_after = parsed.clone();
     parsed_after.tree = tree.clone();
-    let stylesheets = rustium_html::stylesheets_from_document(&parsed_after);
+    let mut stylesheets = rustium_html::stylesheets_from_document(&parsed_after);
+    filter_media_rules(&mut stylesheets, viewport);
     let style_tree = rustium_style::recalc_with_context(
         &tree,
         &stylesheets,

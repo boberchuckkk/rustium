@@ -309,15 +309,33 @@ pub struct Rule {
     pub selectors: Vec<Selector>,
     /// The rule's declarations in source order.
     pub declarations: Vec<Declaration>,
+    /// Media query lists enclosing this rule via `@media` blocks,
+    /// outermost first; the rule applies only when every list
+    /// matches (ADR-0063). Empty for unconditional rules. Consumers
+    /// must filter with [`media_matches`]; the style cascade ignores
+    /// this field.
+    pub media: Vec<String>,
+}
+
+/// One recorded `@import` statement (ADR-0062, ADR-0063).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Import {
+    /// The import target URL as written.
+    pub url: String,
+    /// Whitespace-normalized media query list tail, if the import
+    /// was conditioned (`@import url(x) screen;`). `None` means
+    /// unconditional. Supports/layer tails are not recorded (the
+    /// import is counted ignored instead).
+    pub media: Option<String>,
 }
 
 /// A parsed stylesheet.
 #[derive(Debug, Clone, Default)]
 pub struct Stylesheet {
-    /// Unconditional `@import` targets, in source order (ADR-0062).
-    /// Conditioned imports (media/supports/layer) are not recorded:
-    /// the engine cannot evaluate their conditions yet.
-    pub imports: Vec<String>,
+    /// `@import` statements in source order: unconditional and
+    /// media-conditioned ones (ADR-0062, ADR-0063). Imports after a
+    /// non-`@charset` construct are not recorded.
+    pub imports: Vec<Import>,
     /// Rules in source order.
     pub rules: Vec<Rule>,
     /// Number of top-level rules skipped because they could not be parsed.
@@ -1014,15 +1032,16 @@ pub fn parse_declarations(text: &str) -> Vec<Declaration> {
 /// parsed for the implemented subset are skipped and counted on the
 /// returned [`Stylesheet`] rather than aborting the whole sheet.
 #[must_use]
+#[allow(clippy::too_many_lines)]
 pub fn parse(text: &str) -> Stylesheet {
     let mut sheet = Stylesheet::default();
     let clean = strip_comments(text);
 
     let mut rest = clean.as_str();
     // `@import` is honored only before any other construct except
-    // `@charset` (CSS cascade rules). Conditioned imports (media /
-    // supports / layer) are unsupported: counted as ignored rules and
-    // not recorded, because their conditions cannot be evaluated yet.
+    // `@charset` (CSS cascade rules). Media-conditioned imports are
+    // recorded with their condition (ADR-0063); supports/layer tails
+    // are counted as ignored rules and not recorded.
     let mut seen_construct = false;
     loop {
         rest = rest.trim_start();
@@ -1040,16 +1059,29 @@ pub fn parse(text: &str) -> Stylesheet {
                 continue;
             }
             if let Some(open) = open {
-                // Block at-rule (`@media`, `@font-face`, ...):
-                // skip the whole block, as before.
+                // Block at-rule: `@media` blocks contribute their
+                // inner rules tagged with the media condition
+                // (ADR-0063); every other block at-rule
+                // (`@font-face`, ...) is skipped whole, as before.
                 let after_open = &rest[open + 1..];
                 let Some(close) = find_matching_brace(after_open) else {
                     sheet.ignored_rules += 1;
                     break;
                 };
-                sheet.ignored_rules += 1;
+                let body = &after_open[..close];
+                let prelude = rest[..open].trim();
                 seen_construct = true;
                 rest = &after_open[close + 1..];
+                if let Some(condition) = at_rule_prelude(prelude, "media") {
+                    let mut inner = parse(body);
+                    sheet.ignored_rules += inner.ignored_rules + inner.imports.len();
+                    for rule in &mut inner.rules {
+                        rule.media.insert(0, condition.clone());
+                    }
+                    sheet.rules.extend(inner.rules);
+                } else {
+                    sheet.ignored_rules += 1;
+                }
                 continue;
             }
             handle_at_statement(rest, &mut sheet, seen_construct);
@@ -1122,6 +1154,7 @@ pub fn parse(text: &str) -> Stylesheet {
         sheet.rules.push(Rule {
             selectors,
             declarations,
+            media: Vec::new(),
         });
     }
     sheet
@@ -1152,12 +1185,11 @@ fn handle_at_statement(statement: &str, sheet: &mut Stylesheet, seen_construct: 
     }
 }
 
-/// Extracts the target of an unconditional `@import` statement tail
+/// Extracts target and media tail of an `@import` statement tail
 /// (`"x.css"` / `'x.css'` / `url(x.css)` in quoted or bare form).
-/// Returns `None` for malformed statements and for conditioned
-/// imports (anything left after the URL), which this engine cannot
-/// yet evaluate.
-fn parse_import_url(rest: &str) -> Option<String> {
+/// Returns `None` for malformed statements and for tails this engine
+/// cannot evaluate (`supports(...)`, `layer`).
+fn parse_import_url(rest: &str) -> Option<Import> {
     let rest = rest.trim_start();
     let (url, remainder) = if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("url(") {
         let close = rest.find(')')?;
@@ -1174,15 +1206,237 @@ fn parse_import_url(rest: &str) -> Option<String> {
     } else {
         return None;
     };
-    if !remainder.trim().is_empty() {
+    let remainder = remainder.trim();
+    let lowered = remainder.to_ascii_lowercase();
+    if lowered.starts_with("supports") || lowered.starts_with("layer") {
         return None;
     }
     let url = url.trim();
     if url.is_empty() {
-        None
-    } else {
-        Some(url.to_owned())
+        return None;
     }
+    Some(Import {
+        url: url.to_owned(),
+        media: if remainder.is_empty() {
+            None
+        } else {
+            Some(remainder.split_whitespace().collect::<Vec<_>>().join(" "))
+        },
+    })
+}
+
+/// If `prelude` opens with `@<name>`, returns the
+/// whitespace-normalized remainder after the at-rule name.
+fn at_rule_prelude(prelude: &str, name: &str) -> Option<String> {
+    let after = prelude.strip_prefix('@')?;
+    if after.len() < name.len() || !after[..name.len()].eq_ignore_ascii_case(name) {
+        return None;
+    }
+    let rest = &after[name.len()..];
+    if !rest.is_empty() && !rest.starts_with(|c: char| c.is_whitespace() || c == '(') {
+        return None;
+    }
+    Some(rest.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Browsing medium for [`media_matches`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaMedium {
+    /// Interactive screen rendering (the only medium the shell uses).
+    Screen,
+    /// Print rendering.
+    Print,
+}
+
+/// Evaluates a media query list against a medium and viewport size
+/// in CSS pixels (ADR-0063). Supported subset: comma-separated query
+/// lists (OR), `only`/`not` modifiers, types `all`/`screen`/`print`,
+/// and features `width`/`height` with `min-`/`max-` prefixes (px, or
+/// em/rem at the initial 16px) plus `orientation`. Unknown types,
+/// unknown features, range syntax and malformed queries never match
+/// (`not` does not rescue them). An empty list matches everything.
+#[must_use]
+pub fn media_matches(query_list: &str, medium: MediaMedium, width: f32, height: f32) -> bool {
+    if query_list.trim().is_empty() {
+        return true;
+    }
+    split_media_list(query_list)
+        .iter()
+        .any(|query| eval_media_query(query, medium, width, height))
+}
+
+fn split_media_list(list: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0_i32;
+    let mut start = 0_usize;
+    for (index, ch) in list.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&list[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&list[start..]);
+    parts
+        .into_iter()
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+#[derive(Debug)]
+enum MediaToken {
+    Word(String),
+    Group(String),
+}
+
+fn tokenize_media_query(query: &str) -> Option<Vec<MediaToken>> {
+    let chars: Vec<char> = query.chars().collect();
+    let mut tokens = Vec::new();
+    let mut index = 0_usize;
+    while index < chars.len() {
+        match chars[index] {
+            c if c.is_whitespace() => index += 1,
+            '(' => {
+                let start = index + 1;
+                let mut end = start;
+                while end < chars.len() && chars[end] != ')' {
+                    end += 1;
+                }
+                if end >= chars.len() {
+                    return None;
+                }
+                tokens.push(MediaToken::Group(chars[start..end].iter().collect()));
+                index = end + 1;
+            }
+            ')' => return None,
+            _ => {
+                let start = index;
+                while index < chars.len()
+                    && !chars[index].is_whitespace()
+                    && chars[index] != '('
+                    && chars[index] != ')'
+                {
+                    index += 1;
+                }
+                tokens.push(MediaToken::Word(
+                    chars[start..index]
+                        .iter()
+                        .collect::<String>()
+                        .to_ascii_lowercase(),
+                ));
+            }
+        }
+    }
+    Some(tokens)
+}
+
+fn eval_media_query(query: &str, medium: MediaMedium, width: f32, height: f32) -> bool {
+    let Some(tokens) = tokenize_media_query(query) else {
+        return false;
+    };
+    let is_word = |token: Option<&MediaToken>, word: &str| matches!(token, Some(MediaToken::Word(found)) if found == word);
+    let mut index = 0_usize;
+    if is_word(tokens.get(index), "only") {
+        index += 1;
+    }
+    let negate = if is_word(tokens.get(index), "not") {
+        index += 1;
+        true
+    } else {
+        false
+    };
+    // Optional media type; unknown types never match.
+    let mut result = true;
+    let mut need_and = false;
+    if let Some(MediaToken::Word(word)) = tokens.get(index) {
+        result = match word.as_str() {
+            "all" => true,
+            "screen" => medium == MediaMedium::Screen,
+            "print" => medium == MediaMedium::Print,
+            _ => return false,
+        };
+        index += 1;
+        need_and = true;
+    }
+    while index < tokens.len() {
+        if need_and {
+            if !is_word(tokens.get(index), "and") {
+                return false;
+            }
+            index += 1;
+        }
+        match tokens.get(index) {
+            Some(MediaToken::Group(inner)) => {
+                let Some(feature) = eval_media_feature(inner, width, height) else {
+                    return false;
+                };
+                result = result && feature;
+                index += 1;
+                need_and = true;
+            }
+            _ => return false,
+        }
+    }
+    if negate { !result } else { result }
+}
+
+fn eval_media_feature(inner: &str, width: f32, height: f32) -> Option<bool> {
+    let inner = inner.trim().to_ascii_lowercase();
+    match inner.split_once(':') {
+        Some((name, value)) => {
+            let (name, value) = (name.trim(), value.trim());
+            match name {
+                "width" | "min-width" | "max-width" | "height" | "min-height" | "max-height" => {
+                    let limit = parse_media_length(value)?;
+                    let actual = if name.contains("width") {
+                        width
+                    } else {
+                        height
+                    };
+                    Some(if name.starts_with("min-") {
+                        actual >= limit
+                    } else if name.starts_with("max-") {
+                        actual <= limit
+                    } else {
+                        (actual - limit).abs() <= 0.001
+                    })
+                }
+                "orientation" => match value {
+                    "portrait" => Some(height >= width),
+                    "landscape" => Some(width > height),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        None => match inner.as_str() {
+            "width" => Some(width > 0.0),
+            "height" => Some(height > 0.0),
+            _ => None,
+        },
+    }
+}
+
+fn parse_media_length(value: &str) -> Option<f32> {
+    let (number, factor, had_unit) = if let Some(stripped) = value.strip_suffix("px") {
+        (stripped, 1.0_f32, true)
+    } else if let Some(stripped) = value.strip_suffix("rem") {
+        (stripped, 16.0, true)
+    } else if let Some(stripped) = value.strip_suffix("em") {
+        (stripped, 16.0, true)
+    } else {
+        (value, 1.0, false)
+    };
+    let number: f32 = number.trim().parse().ok()?;
+    if !number.is_finite() || number < 0.0 || (!had_unit && number != 0.0) {
+        return None;
+    }
+    Some(number * factor)
 }
 
 /// Finds the index of the ``}`` matching the `{` that was just consumed,
@@ -1224,7 +1478,19 @@ mod tests {
     #[test]
     fn import_statements_are_recorded_before_rules() {
         let sheet = parse("@import \"a.css\"; @import url(b.css); p { color: red; }");
-        assert_eq!(sheet.imports, vec!["a.css".to_owned(), "b.css".to_owned()]);
+        assert_eq!(
+            sheet.imports,
+            vec![
+                Import {
+                    url: "a.css".to_owned(),
+                    media: None
+                },
+                Import {
+                    url: "b.css".to_owned(),
+                    media: None
+                },
+            ]
+        );
         assert_eq!(sheet.rules.len(), 1);
         assert_eq!(sheet.ignored_rules, 0);
     }
@@ -1232,15 +1498,87 @@ mod tests {
     #[test]
     fn import_after_a_rule_is_ignored() {
         let sheet = parse("p { color: red; } @import \"a.css\";");
-        assert_eq!(sheet.imports, Vec::<String>::new());
+        assert_eq!(sheet.imports, Vec::<Import>::new());
         assert_eq!(sheet.rules.len(), 1);
     }
 
     #[test]
-    fn conditioned_import_is_not_recorded() {
-        let sheet = parse("@import \"a.css\" screen; p { color: red; }");
-        assert_eq!(sheet.imports, Vec::<String>::new());
+    fn conditioned_import_is_recorded_with_its_media() {
+        let sheet = parse("@import \"a.css\" screen and (min-width: 100px); p { color: red; }");
+        assert_eq!(
+            sheet.imports,
+            vec![Import {
+                url: "a.css".to_owned(),
+                media: Some("screen and (min-width: 100px)".to_owned()),
+            }]
+        );
         assert_eq!(sheet.rules.len(), 1);
+    }
+
+    #[test]
+    fn media_block_rules_carry_the_condition() {
+        let sheet = parse("@media screen and (min-width: 100px) { p { color: red; } }");
+        assert_eq!(sheet.rules.len(), 1);
+        assert_eq!(
+            sheet.rules[0].media,
+            vec!["screen and (min-width: 100px)".to_owned()]
+        );
+        let sheet = parse("@media screen { @media (min-width: 100px) { p { color: red; } } }");
+        assert_eq!(sheet.rules.len(), 1);
+        assert_eq!(
+            sheet.rules[0].media,
+            vec!["screen".to_owned(), "(min-width: 100px)".to_owned()]
+        );
+    }
+
+    #[test]
+    fn media_query_subset_evaluation() {
+        let screen = MediaMedium::Screen;
+        assert!(media_matches("", screen, 800.0, 600.0));
+        assert!(media_matches("screen", screen, 800.0, 600.0));
+        assert!(media_matches("only screen", screen, 800.0, 600.0));
+        assert!(!media_matches("print", screen, 800.0, 600.0));
+        assert!(media_matches("not print", screen, 800.0, 600.0));
+        assert!(!media_matches("tv", screen, 800.0, 600.0));
+        assert!(media_matches("(min-width: 600px)", screen, 800.0, 600.0));
+        assert!(!media_matches("(min-width: 600px)", screen, 500.0, 600.0));
+        assert!(media_matches("(max-width: 900px)", screen, 800.0, 600.0));
+        assert!(media_matches("(width: 800px)", screen, 800.0, 600.0));
+        assert!(media_matches("(width)", screen, 800.0, 600.0));
+        assert!(media_matches(
+            "screen and (min-width: 40em)",
+            screen,
+            800.0,
+            600.0
+        ));
+        assert!(!media_matches(
+            "screen and (min-width: 60em)",
+            screen,
+            800.0,
+            600.0
+        ));
+        assert!(media_matches(
+            "(orientation: landscape)",
+            screen,
+            800.0,
+            600.0
+        ));
+        assert!(!media_matches(
+            "(orientation: portrait)",
+            screen,
+            800.0,
+            600.0
+        ));
+        assert!(media_matches(
+            "print, (min-width: 100px)",
+            screen,
+            800.0,
+            600.0
+        ));
+        assert!(!media_matches("(hover: hover)", screen, 800.0, 600.0));
+        assert!(!media_matches("(width >= 600px)", screen, 800.0, 600.0));
+        assert!(!media_matches("screen and", screen, 800.0, 600.0));
+        assert!(!media_matches("not (hover: hover)", screen, 800.0, 600.0));
     }
 
     #[test]
@@ -1523,8 +1861,11 @@ mod tests {
         let sheet = parse(
             "@media screen { p { color: red; } } p { color: #zz; margin: 1em; } .ok { color: blue; }",
         );
-        assert_eq!(sheet.rules.len(), 2);
-        assert_eq!(sheet.ignored_rules, 1); // @media block
+        // The `@media` rule is kept, tagged with its condition
+        // (ADR-0063); filtering happens at sheet assembly.
+        assert_eq!(sheet.rules.len(), 3);
+        assert_eq!(sheet.ignored_rules, 0);
+        assert_eq!(sheet.rules[0].media, vec!["screen".to_owned()]);
         // Only the bad color is ignored; `1em` is now a valid relative
         // length (ADR-0041).
         assert_eq!(sheet.ignored_declarations, 1);
@@ -1533,7 +1874,7 @@ mod tests {
             Selector::compound(vec![SimpleSelector::Tag("p".into())])
         );
         assert_eq!(
-            sheet.rules[1].selectors[0],
+            sheet.rules[2].selectors[0],
             Selector::compound(vec![SimpleSelector::Class("ok".into())])
         );
     }

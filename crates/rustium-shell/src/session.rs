@@ -578,13 +578,16 @@ impl PageSession {
             parse_errors: Vec::new(),
             template_contents: self.template_contents.clone(),
         };
-        let (stylesheets, mut load_errors) = match &self.loader {
-            Some(cell) => crate::loader::collect_stylesheets(&tree, &mut cell.borrow_mut()),
+        let (mut stylesheets, mut load_errors) = match &self.loader {
+            Some(cell) => {
+                crate::loader::collect_stylesheets(&tree, &mut cell.borrow_mut(), viewport)
+            }
             None => (
                 rustium_html::stylesheets_from_document(&parsed_after),
                 Vec::new(),
             ),
         };
+        crate::filter_media_rules(&mut stylesheets, viewport);
         let style_tree = rustium_style::recalc_with_context(
             &tree,
             &stylesheets,

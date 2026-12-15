@@ -1,6 +1,6 @@
 # Rustium — known limitations
 
-Current through ADR-0062 (2026-12-15). The v0.1.0 tag remains
+Current through ADR-0063 (2026-12-15). The v0.1.0 tag remains
 a historical baseline; the entries below describe current HEAD.
 
 This list is intentionally explicit. Unsupported behavior fails loudly
@@ -12,8 +12,11 @@ or is absent; nothing below is presented as working.
   94.0% of runnable cases (117 known failures). Some newer tag sets and
   processing-instruction states are upstream gaps.
 - CSS: `px`, `%`, `em`, `rem` lengths and min/max sizes are resolved in
-  the style stage (ADR-0041). Still absent: `calc()`, custom
-  properties, layers, media queries, pseudo-elements beyond the
+  the style stage (ADR-0041). A media-query subset (types;
+  width/height incl. min-/max-; orientation) gates `@media` rules,
+  `media` attributes and conditioned `@import`s (ADR-0063).
+  Still absent: `calc()`, custom
+  properties, layers, range-syntax media features, pseudo-elements beyond the
   implemented pseudo-class subset, `border` shorthand, per-side
   borders, transforms, gradients and filters.
 - Layout: row flex grow/shrink/basis/wrap, overflow clipping, named
@@ -57,9 +60,11 @@ or is absent; nothing below is presented as working.
   retargets relative resolution for subresources, script `fetch`
   and anchor/`location` navigation (ADR-0061). Unconditional CSS
   `@import` expands recursively, resolved against each importing
-  sheet's URL, with cycle/depth diagnostics (ADR-0062). Still
-  absent: stylesheet `media` filtering, conditioned `@import`
-  (media/supports/layer), module scripts, non-PNG images. HTML-string sessions still do not load
+  sheet's URL, with cycle/depth diagnostics (ADR-0062); media
+  conditions on links, style elements and imports gate fetching
+  and application (ADR-0063). Still absent: supports/layer
+  `@import` conditions, module scripts, non-PNG images.
+  HTML-string sessions still do not load
   subresources (external `<script src>` is a hard error there).
 - Images: PNG only, local/base64 data sources; no `srcset` or
   animation. Inline `<svg>` is a separate minimal subset (below),

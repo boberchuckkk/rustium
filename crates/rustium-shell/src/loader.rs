@@ -24,6 +24,7 @@ use std::time::SystemTime;
 
 use rustium_css::Stylesheet;
 use rustium_dom::{Namespace, NodeKind, Tree};
+use rustium_layout::Size;
 use rustium_security::{CspDirective, CspPolicy, FetchPolicy, Origin};
 use rustium_storage::CookieJar;
 
@@ -215,17 +216,20 @@ impl Loader {
 /// Maximum `@import` expansion depth; deeper imports are diagnostics.
 const MAX_IMPORT_DEPTH: usize = 16;
 
-/// Parses one stylesheet and expands its unconditional `@import`s
-/// depth-first: imported sheets land before the importing sheet's own
-/// rules, matching cascade order. Import references resolve against
-/// the importing sheet's URL (`sheet_url`), or the document base for
-/// inline `<style>` text. Imports cyclic along the current expansion
+/// Parses one stylesheet and expands its `@import`s depth-first:
+/// imported sheets land before the importing sheet's own rules,
+/// matching cascade order. Import references resolve against the
+/// importing sheet's URL (`sheet_url`), or the document base for
+/// inline `<style>` text. Media-conditioned imports that do not
+/// match the screen medium at `viewport` are skipped without
+/// fetching (ADR-0063). Imports cyclic along the current expansion
 /// stack, and imports beyond [`MAX_IMPORT_DEPTH`], are diagnostics,
 /// not fatal (ADR-0062).
 fn expand_stylesheet(
     loader: &mut Loader,
     css: &str,
     sheet_url: Option<&str>,
+    viewport: Size,
     stack: &mut Vec<String>,
     errors: &mut Vec<String>,
 ) -> Vec<Stylesheet> {
@@ -233,15 +237,27 @@ fn expand_stylesheet(
     let base = sheet_url.map_or_else(|| loader.base_url.clone(), str::to_owned);
     let mut expanded = Vec::new();
     for import in &parsed.imports {
+        if let Some(media) = &import.media
+            && !rustium_css::media_matches(
+                media,
+                rustium_css::MediaMedium::Screen,
+                viewport.width,
+                viewport.height,
+            )
+        {
+            continue;
+        }
         if stack.len() >= MAX_IMPORT_DEPTH {
             errors.push(format!(
-                "@import {import:?} exceeds depth {MAX_IMPORT_DEPTH}; skipped"
+                "@import {:?} exceeds depth {MAX_IMPORT_DEPTH}; skipped",
+                import.url
             ));
             continue;
         }
-        let Some(absolute) = Loader::resolve_against(import, &base) else {
+        let Some(absolute) = Loader::resolve_against(&import.url, &base) else {
             errors.push(format!(
-                "@import {import:?} cannot be resolved against {base}"
+                "@import {:?} cannot be resolved against {base}",
+                import.url
             ));
             continue;
         };
@@ -256,6 +272,7 @@ fn expand_stylesheet(
                     loader,
                     &text,
                     Some(&absolute),
+                    viewport,
                     stack,
                     errors,
                 ));
@@ -271,13 +288,14 @@ fn expand_stylesheet(
 
 /// Collects stylesheets in document order: `<style>` text (as
 /// before) interleaved with fetched `<link rel=stylesheet>` sheets
-/// at their cascade positions, with unconditional `@import`s
-/// expanded (ADR-0062). Failed sheets are diagnostics, not
-/// fatal. `media` attributes are not filtered (no media queries in
-/// the engine yet — every stylesheet link loads).
+/// at their cascade positions, with `@import`s expanded (ADR-0062).
+/// Failed sheets are diagnostics, not fatal. `media` attributes and
+/// conditioned `@import`s are evaluated against the screen medium at
+/// `viewport`; non-matching sheets are not fetched (ADR-0063).
 pub(crate) fn collect_stylesheets(
     tree: &Tree,
     loader: &mut Loader,
+    viewport: Size,
 ) -> (Vec<Stylesheet>, Vec<String>) {
     let mut sheets = Vec::new();
     let mut errors = Vec::new();
@@ -290,6 +308,16 @@ pub(crate) fn collect_stylesheets(
         }
         match element.local_name.as_str() {
             "style" => {
+                if let Some(media) = tree.attribute(node, "media")
+                    && !rustium_css::media_matches(
+                        media,
+                        rustium_css::MediaMedium::Screen,
+                        viewport.width,
+                        viewport.height,
+                    )
+                {
+                    continue;
+                }
                 let text: String = tree
                     .children(node)
                     .iter()
@@ -299,6 +327,7 @@ pub(crate) fn collect_stylesheets(
                     loader,
                     &text,
                     None,
+                    viewport,
                     &mut Vec::new(),
                     &mut errors,
                 ));
@@ -309,6 +338,16 @@ pub(crate) fn collect_stylesheets(
                         .any(|token| token.eq_ignore_ascii_case("stylesheet"))
                 });
                 if !is_stylesheet {
+                    continue;
+                }
+                if let Some(media) = tree.attribute(node, "media")
+                    && !rustium_css::media_matches(
+                        media,
+                        rustium_css::MediaMedium::Screen,
+                        viewport.width,
+                        viewport.height,
+                    )
+                {
                     continue;
                 }
                 let Some(href) = tree.attribute(node, "href") else {
@@ -324,6 +363,7 @@ pub(crate) fn collect_stylesheets(
                             loader,
                             &css,
                             Some(&absolute),
+                            viewport,
                             &mut Vec::new(),
                             &mut errors,
                         )),

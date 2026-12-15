@@ -39,10 +39,10 @@ Candidate priorities after P7 (not yet approved as a stage; pick one
 at a time, each needs ADR + tests + baseline):
 
 1. **Navigation/subresource completeness.** Still absent per
-   `docs/limitations.md`: stylesheet `media` filtering (incl.
-   conditioned `@import`), module scripts, non-PNG images. (Charset
-   decoding landed in ADR-0060; `<base href>` in ADR-0061;
-   unconditional `@import` in ADR-0062.)
+   `docs/limitations.md`: module scripts, non-PNG images,
+   supports/layer `@import` conditions. (Charset decoding landed
+   in ADR-0060; `<base href>` in ADR-0061; `@import` in ADR-0062;
+   media-query subset in ADR-0063.)
 2. **Web Storage and JS history APIs.** `localStorage`/
    `sessionStorage` and the script-visible `history` API are absent;
    profile persistence (ADR-0058) covers cookies and browsing

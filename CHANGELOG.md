@@ -80,6 +80,10 @@ Keep a Changelog; versions follow Semantic Versioning.
   spliced into the cascade before the importing sheet's rules;
   cycles and over-deep chains are diagnostics. Conditioned imports
   (media/supports/layer) are not yet evaluated (ADR-0062).
+- Media query subset: `@media` rules, `<link>`/`<style>` `media`
+  attributes and media-conditioned `@import`s are gated on the screen
+  medium at the viewport size (types plus width/height/orientation
+  features); non-matching sheets are not fetched (ADR-0063).
 - No version tag is associated with these changes.
 
 ### Changed

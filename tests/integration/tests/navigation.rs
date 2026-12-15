@@ -253,6 +253,53 @@ impl Router {
                                                     .as_ref(),
                                             ),
                                         ),
+                                        "/mediapage" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><head><style>@media (min-width: 100px) { p { background-color: #00ff00; } } @media (max-width: 100px) { p { background-color: #ff0000; } }</style></head><body><p>mq</p></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/medialinkpage" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><head><link rel=\"stylesheet\" href=\"/print.css\" media=\"print\"><style media=\"print\">p { color: #123456; }</style></head><body><p>mq</p></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/print.css" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"p { background-color: #0000ff; }".as_ref(),
+                                            ),
+                                        ),
+                                        "/importmediapage" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><head><link rel=\"stylesheet\" href=\"/cond/main.css\"></head><body><p>mq</p></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/cond/main.css" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"@import \"theme.css\" print; @import \"theme2.css\" screen;"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/cond/theme.css" | "/cond/theme2.css" => {
+                                            let css = if path == "/cond/theme.css" {
+                                                b"p { background-color: #0000ff; }".as_ref()
+                                            } else {
+                                                b"p { background-color: #00ff00; }".as_ref()
+                                            };
+                                            (StatusCode::OK, vec![], Bytes::from_static(css))
+                                        }
                                         "/basepage" => (
                                             StatusCode::OK,
                                             vec![],
@@ -890,5 +937,104 @@ fn css_import_cycle_is_diagnostic_not_hang() {
             }
         ),
         "cyclic sheet's own rules must still apply"
+    );
+}
+
+#[test]
+fn media_block_rules_apply_by_viewport() {
+    let server = Router::start();
+    let session =
+        PageSession::load_url(&format!("{}/mediapage", server.base), VIEWPORT).expect("load");
+    assert_eq!(
+        session.load_errors(),
+        Vec::<String>::new(),
+        "{:?}",
+        session.load_errors()
+    );
+    assert!(
+        painted_color(
+            &session,
+            Color {
+                r: 0,
+                g: 255,
+                b: 0,
+                a: 255
+            }
+        ),
+        "min-width media rule must apply at 320px viewport"
+    );
+    assert!(
+        !painted_color(
+            &session,
+            Color {
+                r: 255,
+                g: 0,
+                b: 0,
+                a: 255
+            }
+        ),
+        "max-width media rule must not apply at 320px viewport"
+    );
+}
+
+#[test]
+fn print_stylesheet_link_is_not_applied_or_fetched() {
+    let server = Router::start();
+    let session =
+        PageSession::load_url(&format!("{}/medialinkpage", server.base), VIEWPORT).expect("load");
+    assert_eq!(
+        session.load_errors(),
+        Vec::<String>::new(),
+        "{:?}",
+        session.load_errors()
+    );
+    assert!(
+        !painted_color(
+            &session,
+            Color {
+                r: 0,
+                g: 0,
+                b: 255,
+                a: 255
+            }
+        ),
+        "print stylesheet must not apply on screen"
+    );
+}
+
+#[test]
+fn conditioned_imports_respect_medium() {
+    let server = Router::start();
+    let session =
+        PageSession::load_url(&format!("{}/importmediapage", server.base), VIEWPORT).expect("load");
+    assert_eq!(
+        session.load_errors(),
+        Vec::<String>::new(),
+        "{:?}",
+        session.load_errors()
+    );
+    assert!(
+        painted_color(
+            &session,
+            Color {
+                r: 0,
+                g: 255,
+                b: 0,
+                a: 255
+            }
+        ),
+        "screen-conditioned import must apply"
+    );
+    assert!(
+        !painted_color(
+            &session,
+            Color {
+                r: 0,
+                g: 0,
+                b: 255,
+                a: 255
+            }
+        ),
+        "print-conditioned import must not apply"
     );
 }
