@@ -646,13 +646,31 @@ impl JsRuntime {
         methods: &'static [&'static str],
         properties: &'static [&'static str],
     ) {
+        self.define_host_object_with_id(name, handle, 0, methods, properties);
+    }
+
+    /// Like [`Self::define_host_object`], but the global object carries
+    /// an explicit bridge target id, so one bridge can back several
+    /// globals distinguished by id (e.g. `localStorage` vs
+    /// `sessionStorage`, ADR-0064).
+    ///
+    /// # Panics
+    /// Panics only if the static global name is rejected by Boa.
+    pub fn define_host_object_with_id(
+        &mut self,
+        name: &str,
+        handle: HostHandle,
+        id: u64,
+        methods: &'static [&'static str],
+        properties: &'static [&'static str],
+    ) {
         // Remember the shape so objects returned by the bridge (e.g.
         // `document.getElementById(...)`) expose the same methods.
         SHAPES.with(|map| {
             map.borrow_mut()
                 .insert(handle.0, (methods.to_vec(), properties.to_vec()));
         });
-        let object = build_host_object(handle, 0, methods, properties, &mut self.context);
+        let object = build_host_object(handle, id, methods, properties, &mut self.context);
         self.context
             .register_global_property(JsString::from(name), object, Attribute::all())
             .expect("static global object name is valid");

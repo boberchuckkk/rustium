@@ -256,6 +256,12 @@ fn set_value_attribute(tree: &mut Tree, node: NodeId, value: &str) {
     }
 }
 
+/// The origin of a fetched URL, for same-origin storage carries
+/// (ADR-0064). Unparseable URLs have no origin.
+fn origin_of(url: &str) -> Option<rustium_security::Origin> {
+    rustium_security::Origin::parse(url).ok()
+}
+
 /// Escapes interpolated text for the error page (URLs and transport
 /// reasons are attacker-influenced strings).
 fn escape_html(text: &str) -> String {
@@ -306,10 +312,26 @@ impl PageSession {
         security: DocumentSecurity,
         loader_base: Option<(String, Arc<CookieJar>)>,
     ) -> Result<Self> {
+        Self::build_with_storage(html, viewport, security, loader_base, &[], 1)
+    }
+
+    /// Like [`Self::build`], but preloads same-origin `localStorage`
+    /// entries and the reported `history.length` before document
+    /// scripts run (navigation carry-over, ADR-0064).
+    fn build_with_storage(
+        html: &str,
+        viewport: Size,
+        security: DocumentSecurity,
+        loader_base: Option<(String, Arc<CookieJar>)>,
+        local_storage: &[(String, String)],
+        history_length: usize,
+    ) -> Result<Self> {
         let parsed = rustium_html::parse_document(html)?;
         let security = security.with_meta_csp(&document_csp(&parsed.tree));
         let state = Rc::new(RefCell::new(DomState::new(parsed.tree.clone())));
         let mut runtime = ScriptRuntime::with_policy(Rc::clone(&state), security.dom_policy())?;
+        runtime.restore_local_storage(local_storage.to_vec());
+        runtime.set_history_length(history_length);
         // <base href> retargets relative resolution (ADR-0061); the
         // fallback is the final document URL for fetched documents.
         let effective_base = crate::document_base_url(
@@ -907,15 +929,36 @@ impl PageSession {
             Some(cell) => cell.borrow().jar(),
             None => Arc::new(CookieJar::new(None)),
         };
+        // `localStorage` survives same-origin navigations, and
+        // `sessionStorage` is cleared by navigation (ADR-0064); the
+        // new session is built before the old one is dropped, so the
+        // entries are carried over explicitly.
+        let previous_origin = self.url.as_deref().and_then(origin_of);
+        let carried_local = self.runtime.local_storage_entries();
+        let carried_history = self.runtime.history_length();
         match Self::fetch_document_with(url, &jar, method, body, content_type) {
             Ok((final_url, security, html)) => {
-                let mut session =
-                    Self::build(&html, viewport, security, Some((final_url.clone(), jar)))?;
+                let same_origin = origin_of(&final_url) == previous_origin;
+                let carried_local = if same_origin {
+                    carried_local
+                } else {
+                    Vec::new()
+                };
+                let mut session = Self::build_with_storage(
+                    &html,
+                    viewport,
+                    security,
+                    Some((final_url.clone(), jar)),
+                    &carried_local,
+                    carried_history.saturating_add(1),
+                )?;
                 session.url = Some(final_url);
                 *self = session;
             }
             Err(reason) => {
                 *self = Self::error_page(url, &reason, viewport)?;
+                self.runtime
+                    .set_history_length(carried_history.saturating_add(1));
             }
         }
         Ok(())

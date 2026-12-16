@@ -84,3 +84,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0061| `<base href>` retargets relative resolution                        | Accepted |
 | ADR-0062| CSS `@import` expansion in the shell loader                        | Accepted |
 | ADR-0063| Media query subset for stylesheet gating                             | Accepted |
+| ADR-0064| Web Storage and read-only `history` surface                          | Accepted |

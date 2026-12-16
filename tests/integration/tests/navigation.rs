@@ -175,6 +175,30 @@ impl Router {
                                                     .as_ref(),
                                             ),
                                         ),
+                                        "/mediapage" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><head><style>@media (min-width: 100px) { p { background-color: #00ff00; } } @media (max-width: 100px) { p { background-color: #ff0000; } }</style></head><body><p>mq</p></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/storage1" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><body><p id=\"s\">one</p><script>localStorage.setItem('token', 'kept'); sessionStorage.setItem('temp', 'x'); location.href = 'storage2';</script></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/storage2" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><body><p id=\"s\">two</p><script>document.getElementById('s').textContent = 'local=' + localStorage.getItem('token') + ' session=' + sessionStorage.getItem('temp') + ' history=' + history.length;</script></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
                                         "/assets/main.css" => (
                                             StatusCode::OK,
                                             vec![],
@@ -250,14 +274,6 @@ impl Router {
                                             vec![],
                                             Bytes::from_static(
                                                 b"document.getElementById('s').textContent = 'external loaded';"
-                                                    .as_ref(),
-                                            ),
-                                        ),
-                                        "/mediapage" => (
-                                            StatusCode::OK,
-                                            vec![],
-                                            Bytes::from_static(
-                                                b"<!DOCTYPE html><html><head><style>@media (min-width: 100px) { p { background-color: #00ff00; } } @media (max-width: 100px) { p { background-color: #ff0000; } }</style></head><body><p>mq</p></body></html>"
                                                     .as_ref(),
                                             ),
                                         ),
@@ -937,6 +953,31 @@ fn css_import_cycle_is_diagnostic_not_hang() {
             }
         ),
         "cyclic sheet's own rules must still apply"
+    );
+}
+
+#[test]
+fn local_storage_survives_navigation_but_session_storage_does_not() {
+    let server = Router::start();
+    let session =
+        PageSession::load_url(&format!("{}/storage1", server.base), VIEWPORT).expect("load");
+    // storage1 queues a location assignment; the session follows it.
+    assert_eq!(
+        session.url(),
+        Some(format!("{}/storage2", server.base).as_str())
+    );
+    let texts = page_texts(&session);
+    assert!(
+        texts.iter().any(|t| t.contains("local=kept")),
+        "localStorage must survive: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("session=null")),
+        "sessionStorage must be cleared by navigation: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t.contains("history=2")),
+        "history.length must count navigations: {texts:?}"
     );
 }
 

@@ -84,6 +84,11 @@ Keep a Changelog; versions follow Semantic Versioning.
   attributes and media-conditioned `@import`s are gated on the screen
   medium at the viewport size (types plus width/height/orientation
   features); non-matching sheets are not fetched (ADR-0063).
+- Web Storage (`localStorage`/`sessionStorage`: get/set/remove/clear/
+  key/length, insertion order, 5 MiB quota) carried across
+  same-origin navigations for `localStorage` only, and a read-only
+  `history.length`/`history.state` surface; navigation methods are
+  deliberately absent (ADR-0064). Storage is not persisted to disk.
 - No version tag is associated with these changes.
 
 ### Changed

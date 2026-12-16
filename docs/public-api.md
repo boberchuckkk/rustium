@@ -20,7 +20,7 @@ verifies they stay in lockstep.
 | `rustium-storage` | `HttpCache`, `PartitionedHttpCache`, `CookieJar`, `Cookie` |
 | `rustium-security` | `Origin`, `StoragePartition`, `FetchPolicy`, `CspPolicy`, `CspDirective`, `PolicyError` |
 | `rustium-js` | `JsRuntime`, `JsLimits`, `Value` (incl. `NodeList`), `JsError`, `HostBridge`, `HostHandle`, `define_timer_functions`, `define_host_shape` |
-| `rustium-webapi` | `ScriptRuntime` (incl. `advance_time`), `DomState`, `DomPolicy`, `LocalImageResolver` |
+| `rustium-webapi` | `ScriptRuntime` (incl. `advance_time`, `local_storage_entries`/`restore_local_storage`, `history_length`/`set_history_length`), `DomState` (incl. storage accessors), `StorageKind`, `DomPolicy`, `LocalImageResolver` |
 | `rustium-wasm` | `WasmModule`, `WasmValue` |
 | `rustium-shell` | `render_page`, `render_page_with_images`, `render_page_with_scripts_and_security`, `render_page_with_images_and_security`, `DocumentSecurity`, `PageSession`, `ScriptedPage`, `ImagePage` |
 

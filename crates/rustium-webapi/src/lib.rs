@@ -66,7 +66,21 @@ pub struct DomState {
     /// Navigation queued by `location` assignment or an anchor
     /// default action, consumed by the shell (ADR-0057).
     pending_navigation: Option<String>,
+    /// `localStorage` area (ADR-0064): insertion-ordered key/value
+    /// pairs. Lives for the `DomState` lifetime (the session);
+    /// persistence across launches is not implemented.
+    local_storage: Vec<(String, String)>,
+    /// `sessionStorage` area (ADR-0064), cleared on navigation
+    /// because navigations build a new `DomState`.
+    session_storage: Vec<(String, String)>,
+    /// Navigation history length reported by `history.length`
+    /// (ADR-0064); the session updates it as it navigates.
+    history_length: usize,
 }
+
+/// Per-origin storage quota, in UTF-16 code units of key+value, a
+/// deliberately small documented cap (ADR-0064).
+const STORAGE_QUOTA_UNITS: usize = 5 * 1024 * 1024;
 
 impl fmt::Debug for DomState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -96,6 +110,9 @@ impl DomState {
             document_url: None,
             document_base_url: None,
             pending_navigation: None,
+            local_storage: Vec::new(),
+            session_storage: Vec::new(),
+            history_length: 1,
         }
     }
 
@@ -169,6 +186,88 @@ impl DomState {
             .descendants(self.tree.document())
             .find(|&node| self.tree.attribute(node, "id") == Some(wanted))
     }
+
+    /// The insertion-ordered entry list of a storage area (ADR-0064).
+    fn storage_area(&self, kind: StorageKind) -> &Vec<(String, String)> {
+        match kind {
+            StorageKind::Local => &self.local_storage,
+            StorageKind::Session => &self.session_storage,
+        }
+    }
+
+    fn storage_area_mut(&mut self, kind: StorageKind) -> &mut Vec<(String, String)> {
+        match kind {
+            StorageKind::Local => &mut self.local_storage,
+            StorageKind::Session => &mut self.session_storage,
+        }
+    }
+
+    /// Iterates storage entries in insertion order (for `key(n)`).
+    fn storage_entries(&self, kind: StorageKind) -> impl Iterator<Item = &(String, String)> {
+        self.storage_area(kind).iter()
+    }
+
+    /// Reads one entry, if present.
+    #[must_use]
+    pub fn storage_entry(&self, kind: StorageKind, key: &str) -> Option<String> {
+        self.storage_area(kind)
+            .iter()
+            .find(|(existing, _)| existing == key)
+            .map(|(_, value)| value.clone())
+    }
+
+    /// The key at `index` in insertion order, if any.
+    #[must_use]
+    pub fn storage_key_at(&self, kind: StorageKind, index: usize) -> Option<String> {
+        self.storage_area(kind)
+            .get(index)
+            .map(|(key, _)| key.clone())
+    }
+
+    /// Stores one entry, replacing an existing value, enforcing the
+    /// per-area quota in UTF-16 code units of key+value (ADR-0064).
+    ///
+    /// # Errors
+    /// Returns [`Error::Js`] with a `QuotaExceededError`-style message
+    /// when the write would exceed [`STORAGE_QUOTA_UNITS`].
+    pub fn storage_set(&mut self, kind: StorageKind, key: String, value: String) -> Result<()> {
+        let area = self.storage_area_mut(kind);
+        let units = |(k, v): &(String, String)| k.encode_utf16().count() + v.encode_utf16().count();
+        let projected: usize = area
+            .iter()
+            .filter(|(existing, _)| existing != &key)
+            .map(units)
+            .sum::<usize>()
+            + key.encode_utf16().count()
+            + value.encode_utf16().count();
+        if projected > STORAGE_QUOTA_UNITS {
+            return Err(Error::Js(
+                "QuotaExceededError: storage quota exceeded".to_owned(),
+            ));
+        }
+        match area.iter_mut().find(|(existing, _)| existing == &key) {
+            Some(entry) => entry.1 = value,
+            None => area.push((key, value)),
+        }
+        Ok(())
+    }
+
+    /// Removes one entry, if present.
+    pub fn storage_remove(&mut self, kind: StorageKind, key: &str) {
+        self.storage_area_mut(kind)
+            .retain(|(existing, _)| existing != key);
+    }
+
+    /// Removes every entry in the area.
+    pub fn storage_clear(&mut self, kind: StorageKind) {
+        self.storage_area_mut(kind).clear();
+    }
+
+    /// Sets the navigation history length reported by
+    /// `history.length` (ADR-0064); the shell calls this on navigation.
+    pub fn set_history_length(&mut self, length: usize) {
+        self.history_length = length;
+    }
 }
 
 /// The bridge implementing script-visible DOM methods.
@@ -188,6 +287,138 @@ struct DomBridge {
 /// `classList` bridge. The target id is the element's opaque node handle.
 struct ClassListBridge {
     state: Rc<RefCell<DomState>>,
+}
+
+/// Which `Storage` area a storage call targets (ADR-0064).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageKind {
+    /// `localStorage`: survives navigations within the session.
+    Local,
+    /// `sessionStorage`: cleared at navigation.
+    Session,
+}
+
+/// `StorageBridge` call routing: opaque ids 0/1 select the area, so
+/// the same bridge instance serves both globals.
+impl StorageKind {
+    fn from_target(target: u64) -> Result<Self> {
+        match target {
+            0 => Ok(Self::Local),
+            1 => Ok(Self::Session),
+            _ => Err(Error::Js("unknown storage area".to_owned())),
+        }
+    }
+}
+
+/// `Storage` bridge (ADR-0064). Storage lives in the `DomState`, so
+/// scripts and host code see one view of it, and quotas/last-access
+/// bookkeeping stay engine-owned.
+struct StorageBridge {
+    state: Rc<RefCell<DomState>>,
+}
+
+impl HostBridge for StorageBridge {
+    /// `length` is dispatched through the same table as methods (the
+    /// property accessor calls back into `call`), so the live entry
+    /// count is always current.
+    fn call(
+        &self,
+        target: u64,
+        method: &str,
+        args: &[Value],
+    ) -> std::result::Result<Value, JsError> {
+        self.call_impl(target, method, args).map_err(host_error)
+    }
+}
+
+impl StorageBridge {
+    fn call_impl(&self, target: u64, method: &str, args: &[Value]) -> Result<Value> {
+        let kind = StorageKind::from_target(target)?;
+        match method {
+            "length" => Ok(Value::Number({
+                let state = self.state.borrow();
+                #[allow(clippy::cast_precision_loss)]
+                let count = state.storage_entries(kind).count() as f64;
+                count
+            })),
+            "getItem" => {
+                let key = arg_str(args, 0, "getItem")?;
+                Ok(self
+                    .state
+                    .borrow()
+                    .storage_entry(kind, &key)
+                    .map_or(Value::Null, Value::String))
+            }
+            "setItem" => {
+                let key = arg_str(args, 0, "setItem")?;
+                let value = arg_str(args, 1, "setItem")?;
+                self.state.borrow_mut().storage_set(kind, key, value)?;
+                Ok(Value::Undefined)
+            }
+            "removeItem" => {
+                let key = arg_str(args, 0, "removeItem")?;
+                self.state.borrow_mut().storage_remove(kind, &key);
+                Ok(Value::Undefined)
+            }
+            "clear" => {
+                self.state.borrow_mut().storage_clear(kind);
+                Ok(Value::Undefined)
+            }
+            // `key(n)` iterates in insertion order, per spec.
+            "key" => {
+                let index = args.first().and_then(Value::as_number).unwrap_or(-1.0);
+                if index < 0.0 {
+                    return Ok(Value::Null);
+                }
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let index = index as usize;
+                Ok(self
+                    .state
+                    .borrow()
+                    .storage_key_at(kind, index)
+                    .map_or(Value::Null, Value::String))
+            }
+            _ => Err(Error::Js(format!("unknown storage method {method}"))),
+        }
+    }
+}
+
+/// `history` bridge (ADR-0064). `length` reports the navigation
+/// history size; `state` is not implemented and returns `null`
+/// rather than inventing state semantics.
+struct HistoryBridge {
+    state: Rc<RefCell<DomState>>,
+}
+
+impl HostBridge for HistoryBridge {
+    fn call(
+        &self,
+        _target: u64,
+        method: &str,
+        _args: &[Value],
+    ) -> std::result::Result<Value, JsError> {
+        self.call_impl(method).map_err(host_error)
+    }
+}
+
+impl HistoryBridge {
+    fn call_impl(&self, method: &str) -> Result<Value> {
+        match method {
+            "length" => Ok(Value::Number(
+                #[allow(clippy::cast_precision_loss)]
+                {
+                    self.state.borrow().history_length as f64
+                },
+            )),
+            // `history.state`/`back`/`forward`/`go`/`pushState` need
+            // a navigation model the engine does not have yet; they
+            // report nothing rather than pretending to work.
+            "state" => Ok(Value::Null),
+            _ => Err(Error::Js(format!(
+                "history.{method} is not implemented by this engine"
+            ))),
+        }
+    }
 }
 
 impl ClassListBridge {
@@ -728,6 +959,21 @@ globalThis.fetch = function (url, opts) {
   return Promise.resolve(response);
 };
 if (typeof window !== "undefined") { window.fetch = globalThis.fetch; }
+"#;
+
+/// Exposes the storage/history host objects under their standard
+/// names (ADR-0064). `history` is read-only (`length`/`state`); its
+/// navigation methods are intentionally absent, so calls fail
+/// loudly instead of silently doing nothing.
+const STORAGE_SHIM: &str = r#"
+globalThis.localStorage = __rustiumLocalStorage;
+globalThis.sessionStorage = __rustiumSessionStorage;
+globalThis.history = __rustiumHistory;
+if (typeof window !== "undefined") {
+  window.localStorage = globalThis.localStorage;
+  window.sessionStorage = globalThis.sessionStorage;
+  window.history = globalThis.history;
+}
 "#;
 
 /// Resolves a reference against the document URL (ADR-0057).
@@ -1365,6 +1611,13 @@ pub struct ScriptRuntime {
     /// lifetime rule as the other bridges).
     #[allow(dead_code)]
     fetch_bridge: Option<Rc<RefCell<dyn HostBridge>>>,
+    /// Keep-alive for the storage bridge (ADR-0064): the handle
+    /// registry holds `Weak` references only.
+    #[allow(dead_code)]
+    storage_bridge: Rc<RefCell<dyn HostBridge>>,
+    /// Keep-alive for the history bridge (ADR-0064).
+    #[allow(dead_code)]
+    history_bridge: Rc<RefCell<dyn HostBridge>>,
     handle: HostHandle,
     class_list_handle: HostHandle,
     node_list_handle: HostHandle,
@@ -1431,6 +1684,14 @@ const STYLE_PROPERTY_NAMES: &[&str] = &[
 ];
 const NODE_LIST_METHODS: &[&str] = &["item"];
 const NODE_LIST_PROPERTIES: &[&str] = &["length"];
+/// `Storage` surface (ADR-0064): methods plus the live `length`
+/// accessor. The area is chosen by the bridge target id.
+const STORAGE_METHODS: &[&str] = &["getItem", "setItem", "removeItem", "clear", "key"];
+const STORAGE_PROPERTIES: &[&str] = &["length"];
+/// `history` surface (ADR-0064): read-only `length`/`state` only;
+/// navigation methods are intentionally absent (loud `TypeError`).
+const HISTORY_METHODS: &[&str] = &[];
+const HISTORY_PROPERTIES: &[&str] = &["length", "state"];
 
 impl ScriptRuntime {
     /// Creates a runtime with `document`, `window.document` and the
@@ -1474,6 +1735,8 @@ impl ScriptRuntime {
         let node_list_handle = HostHandle::reserve();
         let style_handle = HostHandle::reserve();
         let event_handle = HostHandle::reserve();
+        let storage_handle = HostHandle::reserve();
+        let history_handle = HostHandle::reserve();
         let bridge = Rc::new(RefCell::new(DomBridge {
             state: Rc::clone(&state),
             clicks: Rc::clone(&clicks),
@@ -1505,6 +1768,18 @@ impl ScriptRuntime {
         }));
         let style_dyn: Rc<RefCell<dyn HostBridge>> = style_bridge.clone();
         style_handle.register_at(&style_dyn);
+        let storage_bridge = Rc::new(RefCell::new(StorageBridge {
+            state: Rc::clone(&state),
+        }));
+        let storage_dyn: Rc<RefCell<dyn HostBridge>> = storage_bridge.clone();
+        storage_handle.register_at(&storage_dyn);
+        let history_bridge = Rc::new(RefCell::new(HistoryBridge {
+            state: Rc::clone(&state),
+        }));
+        let history_dyn: Rc<RefCell<dyn HostBridge>> = history_bridge.clone();
+        history_handle.register_at(&history_dyn);
+        let storage_bridge_dyn = Rc::clone(&storage_dyn);
+        let history_bridge_dyn = Rc::clone(&history_dyn);
         let event_bridge = Rc::new(RefCell::new(EventBridge {
             state: Rc::clone(&state),
             dom_handle: handle,
@@ -1525,12 +1800,16 @@ impl ScriptRuntime {
         runtime.define_host_shape(node_list_handle, NODE_LIST_METHODS, NODE_LIST_PROPERTIES);
         runtime.define_host_shape(style_handle, STYLE_METHODS, STYLE_PROPERTY_NAMES);
         runtime.define_host_shape(event_handle, EVENT_METHODS, EVENT_PROPERTIES);
+        // Storage/history surface (ADR-0064): one bridge, two area
+        // ids; the shim publishes the standard global names.
+        Self::define_storage_surface(&mut runtime, storage_handle, history_handle, STORAGE_SHIM)?;
         runtime.define_event_registrar(handle);
         runtime.define_timer_functions(handle);
         runtime.define_window("window");
         runtime.define_host_function("__rustiumLocationHref", 0, handle, "locationHref");
         runtime.define_host_function("__rustiumLocationNavigate", 1, handle, "locationNavigate");
         runtime.eval(LOCATION_SHIM).map_err(js_to_error)?;
+        runtime.eval(STORAGE_SHIM).map_err(js_to_error)?;
         Ok(Self {
             runtime,
             state,
@@ -1540,6 +1819,8 @@ impl ScriptRuntime {
             event_bridge,
             style_bridge,
             fetch_bridge: None,
+            storage_bridge: storage_bridge_dyn,
+            history_bridge: history_bridge_dyn,
             handle,
             class_list_handle,
             node_list_handle,
@@ -1567,6 +1848,69 @@ impl ScriptRuntime {
     /// `location.href` still reports the document URL.
     pub fn set_document_base_url(&mut self, url: Option<String>) {
         self.state.borrow_mut().document_base_url = url;
+    }
+
+    /// Registers the storage and history host globals, their shapes and
+    /// the shim exposing them under standard names (ADR-0064).
+    /// `storage_handle` carries two target ids (0 = local, 1 =
+    /// session); `history_handle` is read-only.
+    ///
+    /// # Errors
+    /// Returns [`Error::Js`] if the shim fails to evaluate.
+    fn define_storage_surface(
+        runtime: &mut JsRuntime,
+        storage_handle: HostHandle,
+        history_handle: HostHandle,
+        shim: &str,
+    ) -> Result<()> {
+        runtime.define_host_shape(storage_handle, STORAGE_METHODS, STORAGE_PROPERTIES);
+        runtime.define_host_shape(history_handle, HISTORY_METHODS, HISTORY_PROPERTIES);
+        runtime.define_host_object(
+            "__rustiumLocalStorage",
+            storage_handle,
+            STORAGE_METHODS,
+            STORAGE_PROPERTIES,
+        );
+        runtime.define_host_object_with_id(
+            "__rustiumSessionStorage",
+            storage_handle,
+            1,
+            STORAGE_METHODS,
+            STORAGE_PROPERTIES,
+        );
+        runtime.define_host_object(
+            "__rustiumHistory",
+            history_handle,
+            HISTORY_METHODS,
+            HISTORY_PROPERTIES,
+        );
+        runtime.eval(shim).map(|_| ()).map_err(js_to_error)
+    }
+
+    /// The current `localStorage` entries in insertion order, for
+    /// carrying storage across same-origin navigations (ADR-0064).
+    #[must_use]
+    pub fn local_storage_entries(&self) -> Vec<(String, String)> {
+        self.state.borrow().local_storage.clone()
+    }
+
+    /// Replaces `localStorage` with `entries` (navigation carry-over,
+    /// ADR-0064). `sessionStorage` is deliberately not carried: the
+    /// spec clears it on navigation.
+    pub fn restore_local_storage(&mut self, entries: Vec<(String, String)>) {
+        self.state.borrow_mut().local_storage = entries;
+    }
+
+    /// The value reported by `history.length` (ADR-0064).
+    #[must_use]
+    pub fn history_length(&self) -> usize {
+        self.state.borrow().history_length
+    }
+
+    /// Sets the value reported by `history.length` (ADR-0064); the
+    /// shell advances it on navigation.
+    pub fn set_history_length(&mut self, length: usize) {
+        self.state.borrow_mut().set_history_length(length);
     }
 
     /// Takes a navigation queued by a `location` assignment or an
@@ -2320,6 +2664,70 @@ mod tests {
                  { throw new Error('href reports document url'); }",
             )
             .expect("href getter");
+    }
+
+    #[test]
+    fn storage_areas_are_separate_ordered_and_quota_bounded() {
+        let mut runtime = runtime();
+        runtime
+            .execute(
+                "localStorage.setItem('a', '1'); \
+                 localStorage.setItem('b', '2'); \
+                 sessionStorage.setItem('a', 'session'); \
+                 if (localStorage.length !== 2) { throw new Error('local length'); } \
+                 if (sessionStorage.length !== 1) { throw new Error('session length'); } \
+                 if (sessionStorage.getItem('a') !== 'session') { throw new Error('areas leak'); } \
+                 if (localStorage.key(0) !== 'a' || localStorage.key(1) !== 'b') { \
+                   throw new Error('insertion order'); } \
+                 if (localStorage.key(9) !== null) { throw new Error('out of range key'); }",
+            )
+            .expect("storage basics");
+        runtime
+            .execute("localStorage.setItem('a', '3');")
+            .expect("replace");
+        assert_eq!(
+            runtime
+                .state
+                .borrow()
+                .storage_entry(StorageKind::Local, "a"),
+            Some("3".to_owned())
+        );
+        assert_eq!(
+            runtime.state.borrow().local_storage.len(),
+            2,
+            "replacing must not add an entry"
+        );
+        runtime
+            .execute("localStorage.removeItem('a'); localStorage.clear();")
+            .expect("removal");
+        assert_eq!(
+            runtime.state.borrow().local_storage,
+            Vec::<(String, String)>::new()
+        );
+        assert_eq!(
+            runtime.state.borrow().session_storage.len(),
+            1,
+            "clearing one area must not touch the other"
+        );
+        // Quota: a single oversized value fails loudly.
+        let oversized = "x".repeat(5 * 1024 * 1024 + 1);
+        let result = runtime.execute(&format!("localStorage.setItem('big', '{oversized}');"));
+        assert!(
+            result.is_err_and(|error| error.to_string().contains("QuotaExceeded")),
+            "oversized write must fail with a quota error"
+        );
+    }
+
+    #[test]
+    fn history_length_is_reported_and_state_is_null() {
+        let mut runtime = runtime();
+        runtime.set_history_length(3);
+        runtime
+            .execute(
+                "if (history.length !== 3) { throw new Error('length'); } \
+                 if (history.state !== null) { throw new Error('state'); }",
+            )
+            .expect("history surface");
     }
 
     #[test]
