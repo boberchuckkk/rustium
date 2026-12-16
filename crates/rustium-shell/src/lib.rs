@@ -277,7 +277,7 @@ impl rustium_layout::ImageResolver for LocalImageResolver {
         } else {
             return Err("unsupported image source scheme".to_owned());
         };
-        rustium_image::decode_png(&bytes).map_err(|error| error.to_string())
+        rustium_image::decode_image(&bytes).map_err(|error| error.to_string())
     }
 }
 

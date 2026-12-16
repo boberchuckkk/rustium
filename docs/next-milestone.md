@@ -39,12 +39,13 @@ Candidate priorities after P7 (not yet approved as a stage; pick one
 at a time, each needs ADR + tests + baseline):
 
 1. **Navigation/subresource completeness.** Still absent per
-   `docs/limitations.md`: non-PNG images and module scripts (Boa's
-   module loader is async and not yet wired, so `type="module"` is
-   reported as unsupported). (Charset decoding landed in ADR-0060;
-   `<base href>` in ADR-0061; `@import` in ADR-0062; media-query
-   subset in ADR-0063; Web Storage/history in ADR-0064; pushState,
-   storage persistence and DOM breadth in ADR-0065.)
+   `docs/limitations.md`: module scripts (Boa's module loader is
+   async and not yet wired, so `type="module"` is reported as
+   unsupported) and WebP/AVIF images. (Charset decoding landed in
+   ADR-0060; `<base href>` in ADR-0061; `@import` in ADR-0062;
+   media-query subset in ADR-0063; Web Storage/history in ADR-0064;
+   pushState, storage persistence and DOM breadth in ADR-0065;
+   JPEG/GIF images in ADR-0066.)
 2. **Web Storage and JS history APIs.** `localStorage`/
    `sessionStorage` and the script-visible `history` API are absent;
    profile persistence (ADR-0058) covers cookies and browsing

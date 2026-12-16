@@ -1,6 +1,6 @@
 # Rustium — known limitations
 
-Current through ADR-0065 (2026-12-16). The v0.1.0 tag remains
+Current through ADR-0066 (2026-12-16). The v0.1.0 tag remains
 a historical baseline; the entries below describe current HEAD.
 
 This list is intentionally explicit. Unsupported behavior fails loudly
@@ -67,8 +67,8 @@ or is absent; nothing below is presented as working.
   and not yet wired), non-PNG images.
   HTML-string sessions still do not load
   subresources (external `<script src>` is a hard error there).
-- Images: PNG only, local/base64 data sources; no `srcset` or
-  animation. Inline `<svg>` is a separate minimal subset (below),
+- Images: PNG, JPEG and GIF (first frame), local/base64/network
+  sources; no `srcset`, WebP/AVIF or animation. Inline `<svg>` is a separate minimal subset (below),
   not an `<img>` format.
 - Inline SVG: owned minimal subset (ADR-0051, ADR-0052) —
   `rect`/`circle`/`ellipse`/`line`/`polyline`/`polygon`/`path`,

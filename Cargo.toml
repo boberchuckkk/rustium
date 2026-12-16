@@ -92,6 +92,18 @@ encoding_rs = "0.8"
 # no network surface. Used for test/inspection output only, never runtime.
 png = "0.18"
 
+# JPEG decoding (ADR-0066, adopted 2026-12-16). Fast pure-Rust decoder
+# (0.5.15), `MIT OR Apache-2.0 OR Zlib` (all allow-listed), no network
+# surface; used only by `rustium-image`. SIMD is intrinsic-only and
+# feature-gated; our workspace `unsafe_code = "forbid"` is unaffected
+# (no `unsafe` in Rustium code).
+zune-jpeg = "0.5"
+
+# GIF decoding, first frame only (ADR-0066, adopted 2026-12-16). Pure
+# Rust, `MIT OR Apache-2.0`, no network surface; used only by
+# `rustium-image`.
+gif = "0.14"
+
 # Font loading, scaling and rasterization (ADR-0009, adopted 2026-11-16).
 # Pure Rust, Apache-2.0, actively maintained (0.2.32, 2025-09-28), no
 # network surface. Provides outline rasterization with per-pixel

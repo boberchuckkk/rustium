@@ -96,6 +96,9 @@ Keep a Changelog; versions follow Semantic Versioning.
   `document.documentElement`/`head`/`body` are properties,
   `getElementsByClassName`/`getElementsByTagName` and
   `Element.closest` are implemented (ADR-0065).
+- JPEG and GIF image decoding (`zune-jpeg`, `gif`) behind a
+  format-sniffing `rustium_image::decode_image`; network, data-URL and
+  local image sources accept PNG/JPEG/GIF (ADR-0066).
 - No version tag is associated with these changes.
 
 ### Changed

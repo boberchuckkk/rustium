@@ -206,7 +206,8 @@ impl Loader {
             return Ok(cached.clone());
         }
         let response = self.fetch(absolute_url)?;
-        let image = rustium_image::decode_png(&response.body).map_err(|error| error.to_string())?;
+        let image =
+            rustium_image::decode_image(&response.body).map_err(|error| error.to_string())?;
         self.image_cache
             .insert(absolute_url.to_owned(), image.clone());
         Ok(image)
@@ -495,13 +496,17 @@ impl<'a> LoaderImageResolver<'a> {
 impl rustium_layout::ImageResolver for LoaderImageResolver<'_> {
     fn resolve(&self, src: &str) -> std::result::Result<rustium_image::ImageData, String> {
         let mut loader = self.loader.borrow_mut();
-        if let Some(payload) = src.strip_prefix("data:image/png;base64,") {
+        let payload = src
+            .strip_prefix("data:image/png;base64,")
+            .or_else(|| src.strip_prefix("data:image/jpeg;base64,"))
+            .or_else(|| src.strip_prefix("data:image/gif;base64,"));
+        if let Some(payload) = payload {
             if !loader.csp.allows(CspDirective::Image, &loader.origin, None) {
                 return Err("blocked by CSP: image".to_owned());
             }
             let bytes = crate::decode_base64(payload)
                 .map_err(|error| format!("invalid base64 data URL: {error}"))?;
-            return rustium_image::decode_png(&bytes).map_err(|error| error.to_string());
+            return rustium_image::decode_image(&bytes).map_err(|error| error.to_string());
         }
         let absolute = loader.resolve(src).ok_or_else(|| {
             format!(
