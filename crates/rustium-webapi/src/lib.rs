@@ -66,6 +66,9 @@ pub struct DomState {
     /// Navigation queued by `location` assignment or an anchor
     /// default action, consumed by the shell (ADR-0057).
     pending_navigation: Option<String>,
+    /// URL pushed by `history.pushState`/`replaceState` (ADR-0065);
+    /// the shell records it without navigating.
+    pending_history_push: Option<String>,
     /// `localStorage` area (ADR-0064): insertion-ordered key/value
     /// pairs. Lives for the `DomState` lifetime (the session);
     /// persistence across launches is not implemented.
@@ -110,6 +113,7 @@ impl DomState {
             document_url: None,
             document_base_url: None,
             pending_navigation: None,
+            pending_history_push: None,
             local_storage: Vec::new(),
             session_storage: Vec::new(),
             history_length: 1,
@@ -410,10 +414,12 @@ impl HistoryBridge {
                     self.state.borrow().history_length as f64
                 },
             )),
-            // `history.state`/`back`/`forward`/`go`/`pushState` need
-            // a navigation model the engine does not have yet; they
-            // report nothing rather than pretending to work.
+            // `history.state` is not modeled; `null` is the honest
+            // answer for a freshly pushed entry with no data.
             "state" => Ok(Value::Null),
+            // `back`/`forward`/`go` need a back-forward cache the
+            // engine does not have; navigation is asynchronous through
+            // the shell (ADR-0065 defers them loudly).
             _ => Err(Error::Js(format!(
                 "history.{method} is not implemented by this engine"
             ))),
@@ -962,13 +968,19 @@ if (typeof window !== "undefined") { window.fetch = globalThis.fetch; }
 "#;
 
 /// Exposes the storage/history host objects under their standard
-/// names (ADR-0064). `history` is read-only (`length`/`state`); its
-/// navigation methods are intentionally absent, so calls fail
-/// loudly instead of silently doing nothing.
+/// names (ADR-0064) and the `pushState`/`replaceState` methods
+/// (ADR-0065). `back`/`forward`/`go` stay absent: they need a
+/// back-forward cache, so calls fail loudly.
 const STORAGE_SHIM: &str = r#"
 globalThis.localStorage = __rustiumLocalStorage;
 globalThis.sessionStorage = __rustiumSessionStorage;
-globalThis.history = __rustiumHistory;
+var __rustiumHistoryObject = {
+  get length() { return __rustiumHistory.length; },
+  get state() { return __rustiumHistory.state; },
+  pushState: function (state, title, url) { __rustiumHistoryPush(0, String(url)); },
+  replaceState: function (state, title, url) { __rustiumHistoryPush(0, String(url)); }
+};
+globalThis.history = __rustiumHistoryObject;
 if (typeof window !== "undefined") {
   window.localStorage = globalThis.localStorage;
   window.sessionStorage = globalThis.sessionStorage;
@@ -1065,6 +1077,50 @@ fn arg_str(args: &[Value], index: usize, name: &str) -> Result<String> {
 }
 
 impl DomBridge {
+    /// Wraps `nodes` into a static `NodeList` host object (snapshot
+    /// semantics, like the existing `children`/`querySelectorAll`).
+    fn node_list_value(&self, nodes: Vec<NodeId>) -> Value {
+        let ids: Vec<u64> = {
+            let mut state = self.state.borrow_mut();
+            nodes.iter().map(|&node| state.handle_of(node)).collect()
+        };
+        let list_id = self.next_key.get();
+        self.next_key.set(list_id + 1);
+        self.node_lists.borrow_mut().insert(list_id, nodes);
+        Value::NodeList {
+            handle: self.node_list_handle,
+            id: list_id,
+            item_handle: self.handle,
+            ids,
+        }
+    }
+
+    /// Wraps an optional node as a host element object or `null`.
+    fn optional_host_object(&self, node: Option<NodeId>) -> Value {
+        match node {
+            Some(node) => {
+                let id = self.state.borrow_mut().handle_of(node);
+                Value::HostObject {
+                    handle: self.handle,
+                    id,
+                }
+            }
+            None => Value::Null,
+        }
+    }
+
+    /// First element with `local_name` in document order, if any.
+    fn first_element_named(&self, local_name: &str) -> Option<NodeId> {
+        let state = self.state.borrow();
+        let document = state.tree.document();
+        state.tree.descendants(document).find(|&node| {
+            state
+                .tree
+                .element(node)
+                .is_some_and(|element| element.local_name == local_name)
+        })
+    }
+
     fn register_listener(&self, target: NodeId, type_name: &str) -> Value {
         let key = format!(
             "listener:{:?}:{}:{}",
@@ -1114,6 +1170,23 @@ impl DomBridge {
                         .or(state.document_url.as_deref());
                     if let Some(absolute) = resolve_href(base, &target) {
                         state.pending_navigation = Some(absolute);
+                    }
+                    return Ok(Value::Undefined);
+                }
+                // `history.pushState`/`replaceState` (ADR-0065): the
+                // document URL changes without a navigation; the host
+                // shell advances its history stack. `state` objects are
+                // not modeled (the bridge reports `null`).
+                "historyPush" => {
+                    let target = arg_str(args, 1, "pushState")?;
+                    let mut state = self.state.borrow_mut();
+                    let base = state
+                        .document_base_url
+                        .as_deref()
+                        .or(state.document_url.as_deref());
+                    if let Some(absolute) = resolve_href(base, &target) {
+                        state.document_url = Some(absolute.clone());
+                        state.pending_history_push = Some(absolute);
                     }
                     return Ok(Value::Undefined);
                 }
@@ -1198,26 +1271,54 @@ impl DomBridge {
                     });
                 }
                 "body" => {
-                    let body = {
+                    let body = self.first_element_named("body");
+                    return Ok(self.optional_host_object(body));
+                }
+                "documentElement" => {
+                    let html = self.first_element_named("html");
+                    return Ok(self.optional_host_object(html));
+                }
+                "head" => {
+                    let head = self.first_element_named("head");
+                    return Ok(self.optional_host_object(head));
+                }
+                "getElementsByClassName" => {
+                    let wanted = arg_str(args, 0, "getElementsByClassName")?;
+                    let wanted: Vec<&str> = wanted.split_whitespace().collect();
+                    let found: Vec<NodeId> = {
                         let state = self.state.borrow();
                         let document = state.tree.document();
-                        state.tree.descendants(document).find(|&node| {
-                            state
-                                .tree
-                                .element(node)
-                                .is_some_and(|element| element.local_name == "body")
-                        })
+                        state
+                            .tree
+                            .descendants(document)
+                            .filter(|&node| {
+                                state.tree.attribute(node, "class").is_some_and(|class| {
+                                    let classes: Vec<&str> = class.split_whitespace().collect();
+                                    !wanted.is_empty()
+                                        && wanted.iter().all(|want| classes.contains(want))
+                                })
+                            })
+                            .collect()
                     };
-                    return Ok(match body {
-                        Some(node) => {
-                            let id = self.state.borrow_mut().handle_of(node);
-                            Value::HostObject {
-                                handle: self.handle,
-                                id,
-                            }
-                        }
-                        None => Value::Null,
-                    });
+                    return Ok(self.node_list_value(found));
+                }
+                "getElementsByTagName" => {
+                    let wanted = arg_str(args, 0, "getElementsByTagName")?;
+                    let wanted = wanted.to_ascii_lowercase();
+                    let found: Vec<NodeId> = {
+                        let state = self.state.borrow();
+                        let document = state.tree.document();
+                        state
+                            .tree
+                            .descendants(document)
+                            .filter(|&node| {
+                                state.tree.element(node).is_some_and(|element| {
+                                    wanted == "*" || element.local_name == wanted
+                                })
+                            })
+                            .collect()
+                    };
+                    return Ok(self.node_list_value(found));
                 }
                 "title" => {
                     let title = {
@@ -1488,22 +1589,29 @@ impl DomBridge {
                         .filter(|&child| state.tree.is_element(child))
                         .collect()
                 };
-                let ids: Vec<u64> = {
-                    let mut state = self.state.borrow_mut();
-                    children
-                        .iter()
-                        .map(|&child| state.handle_of(child))
-                        .collect()
+                Ok(self.node_list_value(children))
+            }
+            "closest" => {
+                let selector = arg_str(args, 0, "closest")?;
+                let Some(selector) = rustium_css::parse_selector(&selector) else {
+                    return Err(Error::Js(format!("invalid selector {selector:?}")));
                 };
-                let list_id = self.next_key.get();
-                self.next_key.set(list_id + 1);
-                self.node_lists.borrow_mut().insert(list_id, children);
-                Ok(Value::NodeList {
-                    handle: self.node_list_handle,
-                    id: list_id,
-                    item_handle: self.handle,
-                    ids,
-                })
+                let found = {
+                    let state = self.state.borrow();
+                    let mut current = Some(node);
+                    let mut hit = None;
+                    while let Some(candidate) = current {
+                        if state.tree.is_element(candidate)
+                            && rustium_style::selector_matches(&state.tree, candidate, &selector)
+                        {
+                            hit = Some(candidate);
+                            break;
+                        }
+                        current = state.tree.parent(candidate);
+                    }
+                    hit
+                };
+                Ok(self.optional_host_object(found))
             }
             "setClassName" => {
                 let class = arg_str(args, 0, "className")?;
@@ -1639,11 +1747,12 @@ const DOCUMENT_METHODS: &[&str] = &[
     "getElementById",
     "querySelector",
     "querySelectorAll",
+    "getElementsByClassName",
+    "getElementsByTagName",
     "createElement",
-    "body",
     "addEventListener",
 ];
-const DOCUMENT_PROPERTIES: &[&str] = &["title"];
+const DOCUMENT_PROPERTIES: &[&str] = &["title", "body", "head", "documentElement"];
 const ELEMENT_METHODS: &[&str] = &[
     "getAttribute",
     "setAttribute",
@@ -1653,6 +1762,7 @@ const ELEMENT_METHODS: &[&str] = &[
     "addEventListener",
     "click",
     "setValue",
+    "closest",
 ];
 const ELEMENT_PROPERTIES: &[&str] = &[
     "textContent",
@@ -1808,6 +1918,7 @@ impl ScriptRuntime {
         runtime.define_window("window");
         runtime.define_host_function("__rustiumLocationHref", 0, handle, "locationHref");
         runtime.define_host_function("__rustiumLocationNavigate", 1, handle, "locationNavigate");
+        runtime.define_host_function("__rustiumHistoryPush", 2, handle, "historyPush");
         runtime.eval(LOCATION_SHIM).map_err(js_to_error)?;
         runtime.eval(STORAGE_SHIM).map_err(js_to_error)?;
         Ok(Self {
@@ -1917,6 +2028,13 @@ impl ScriptRuntime {
     /// anchor default action, if any (ADR-0057).
     pub fn take_pending_navigation(&mut self) -> Option<String> {
         self.state.borrow_mut().pending_navigation.take()
+    }
+
+    /// Takes an URL recorded by `history.pushState`/`replaceState`
+    /// (ADR-0065). The shell records it in its history stack and
+    /// updates the reported URL without navigating.
+    pub fn take_pending_history_push(&mut self) -> Option<String> {
+        self.state.borrow_mut().pending_history_push.take()
     }
 
     /// Enables script `fetch()` backed by `host` (ADR-0057). The
@@ -2361,6 +2479,28 @@ mod tests {
     }
 
     #[test]
+    fn document_element_collections_and_closest() {
+        let mut runtime = runtime();
+        runtime
+            .execute(
+                "if (document.documentElement === null) { throw new Error('documentElement'); } \
+                 if (document.documentElement.tagName.toLowerCase() !== 'html') { \
+                   throw new Error('documentElement tag'); } \
+                 var target = document.getElementById('target'); \
+                 target.setAttribute('class', 'note extra'); \
+                 var byClass = document.getElementsByClassName('note'); \
+                 if (byClass.length !== 1) { throw new Error('getElementsByClassName'); } \
+                 var both = document.getElementsByClassName('note extra'); \
+                 if (both.length !== 1) { throw new Error('multi-class'); } \
+                 var byTag = document.getElementsByTagName('p'); \
+                 if (byTag.length < 1) { throw new Error('getElementsByTagName'); } \
+                 if (target.closest('body') === null) { throw new Error('closest body'); } \
+                 if (target.closest('article') !== null) { throw new Error('closest miss'); }",
+            )
+            .expect("dom api script");
+    }
+
+    #[test]
     fn query_selector_matches_css_selectors() {
         let mut runtime = runtime();
         runtime
@@ -2664,6 +2804,37 @@ mod tests {
                  { throw new Error('href reports document url'); }",
             )
             .expect("href getter");
+    }
+
+    #[test]
+    fn push_state_records_url_without_navigation() {
+        let mut runtime = runtime();
+        runtime.set_document_url(Some("https://example.com/app/page".to_owned()));
+        runtime
+            .execute("history.pushState({page: 2}, '', '/app/next');")
+            .expect("pushState");
+        assert_eq!(
+            runtime.take_pending_history_push(),
+            Some("https://example.com/app/next".to_owned())
+        );
+        assert_eq!(runtime.take_pending_navigation(), None);
+        runtime
+            .execute(
+                "if (location.href !== 'https://example.com/app/next') \
+                 { throw new Error('pushState must update location.href'); }",
+            )
+            .expect("href updated");
+        runtime
+            .execute("history.replaceState(null, '', '/app/final');")
+            .expect("replaceState");
+        assert_eq!(
+            runtime.take_pending_history_push(),
+            Some("https://example.com/app/final".to_owned())
+        );
+        // Navigation methods remain loudly absent (a TypeError, not a
+        // silent no-op).
+        let error = runtime.execute("history.back();").unwrap_err();
+        assert!(error.to_string().contains("callable"), "{error}");
     }
 
     #[test]

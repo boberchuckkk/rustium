@@ -199,6 +199,14 @@ impl Router {
                                                     .as_ref(),
                                             ),
                                         ),
+                                        "/pushpage" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><body><p id=\"s\">x</p><script>history.pushState({n:1}, '', '/pushed'); document.getElementById('s').textContent = 'pushed ' + location.href;</script></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
                                         "/assets/main.css" => (
                                             StatusCode::OK,
                                             vec![],
@@ -953,6 +961,26 @@ fn css_import_cycle_is_diagnostic_not_hang() {
             }
         ),
         "cyclic sheet's own rules must still apply"
+    );
+}
+
+#[test]
+fn push_state_updates_url_without_navigation() {
+    let server = Router::start();
+    let session =
+        PageSession::load_url(&format!("{}/pushpage", server.base), VIEWPORT).expect("load");
+    // The load-time push is applied to the reported URL without a
+    // second fetch (the page text comes from the same document).
+    assert_eq!(
+        session.url(),
+        Some(format!("{}/pushed", server.base).as_str())
+    );
+    let texts = page_texts(&session);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("pushed") && t.contains("/pushed")),
+        "{texts:?}"
     );
 }
 

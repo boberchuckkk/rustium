@@ -15,6 +15,7 @@
 //! here (ADR-0058). Missing or corrupt files degrade to empty
 //! state instead of failing startup.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -64,6 +65,12 @@ impl Profile {
 
     fn history_path(&self) -> PathBuf {
         self.dir.join("history.txt")
+    }
+
+    /// Web Storage file (ADR-0065): one line per origin/storage pair
+    /// holding percent-encoded `key=value` entries.
+    fn storage_path(&self) -> PathBuf {
+        self.dir.join("storage.txt")
     }
 
     /// Loads the persisted cookie jar (empty when absent/corrupt).
@@ -169,6 +176,99 @@ impl Profile {
         };
         std::fs::write(path, body).map_err(|error| format!("writing {}: {error}", path.display()))
     }
+
+    /// Loads persisted `localStorage` entries for the given origin
+    /// (ADR-0065). Absent or corrupt storage yields an empty list.
+    #[must_use]
+    pub fn load_storage(&self, origin: &str) -> Vec<(String, String)> {
+        let Ok(text) = std::fs::read_to_string(self.storage_path()) else {
+            return Vec::new();
+        };
+        let wanted = percent_encode(origin);
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            let Some((stored_origin, payload)) = line.split_once(' ') else {
+                continue;
+            };
+            if stored_origin != wanted {
+                continue;
+            }
+            return payload
+                .split(';')
+                .filter_map(|pair| {
+                    let (key, value) = pair.split_once('=')?;
+                    Some((percent_decode(key), percent_decode(value)))
+                })
+                .collect();
+        }
+        Vec::new()
+    }
+
+    /// Replaces the persisted `localStorage` entries for `origin`
+    /// (ADR-0065), keeping other origins' lines intact. An empty
+    /// `entries` list removes the origin's line.
+    ///
+    /// # Errors
+    /// Human-readable reason on I/O failure.
+    pub fn save_storage(&self, origin: &str, entries: &[(String, String)]) -> Result<(), String> {
+        let path = self.storage_path();
+        let existing = std::fs::read_to_string(&path).unwrap_or_default();
+        let wanted = percent_encode(origin);
+        let mut lines: Vec<String> = existing
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .filter(|line| {
+                line.split_once(' ')
+                    .is_none_or(|(stored, _)| stored != wanted)
+            })
+            .map(str::to_owned)
+            .collect();
+        if !entries.is_empty() {
+            let payload = entries
+                .iter()
+                .map(|(key, value)| format!("{}={}", percent_encode(key), percent_encode(value)))
+                .collect::<Vec<_>>()
+                .join(";");
+            lines.push(format!("{wanted} {payload}"));
+        }
+        self.write_file(&path, &lines.join("\n"))
+    }
+}
+
+/// Percent-encodes every byte outside the unreserved ASCII set, so a
+/// line-based storage file cannot be corrupted by separators or
+/// newlines in site-controlled keys/values.
+fn percent_encode(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        let plain =
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/' | b':');
+        if plain {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
+/// Reverses [`percent_encode`]; invalid sequences are kept verbatim.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let Ok(byte) = u8::from_str_radix(&text[index + 1..index + 3], 16)
+        {
+            decoded.push(byte);
+            index += 3;
+            continue;
+        }
+        decoded.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 fn cookie_domain(line: &str) -> Option<String> {
@@ -205,6 +305,45 @@ mod tests {
             body: Vec::new(),
             from_cache: false,
         }
+    }
+
+    #[test]
+    fn storage_persists_per_origin_without_crossing() {
+        let (profile, dir) = temp_profile("storage");
+        let entries = vec![
+            ("theme".to_owned(), "dark".to_owned()),
+            ("a=b;c".to_owned(), "line\nbreak & %".to_owned()),
+        ];
+        profile
+            .save_storage("https://one.example", &entries)
+            .expect("save one");
+        profile
+            .save_storage("https://two.example", &[("k".to_owned(), "v".to_owned())])
+            .expect("save two");
+
+        assert_eq!(profile.load_storage("https://one.example"), entries);
+        assert_eq!(
+            profile.load_storage("https://two.example"),
+            vec![("k".to_owned(), "v".to_owned())]
+        );
+        assert_eq!(
+            profile.load_storage("https://three.example"),
+            Vec::<(String, String)>::new()
+        );
+
+        // Clearing one origin keeps the other.
+        profile
+            .save_storage("https://one.example", &[])
+            .expect("clear one");
+        assert_eq!(
+            profile.load_storage("https://one.example"),
+            Vec::<(String, String)>::new()
+        );
+        assert_eq!(
+            profile.load_storage("https://two.example"),
+            vec![("k".to_owned(), "v".to_owned())]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

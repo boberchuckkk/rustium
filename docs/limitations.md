@@ -1,6 +1,6 @@
 # Rustium — known limitations
 
-Current through ADR-0064 (2026-12-16). The v0.1.0 tag remains
+Current through ADR-0065 (2026-12-16). The v0.1.0 tag remains
 a historical baseline; the entries below describe current HEAD.
 
 This list is intentionally explicit. Unsupported behavior fails loudly
@@ -63,7 +63,8 @@ or is absent; nothing below is presented as working.
   sheet's URL, with cycle/depth diagnostics (ADR-0062); media
   conditions on links, style elements and imports gate fetching
   and application (ADR-0063). Still absent: supports/layer
-  `@import` conditions, module scripts, non-PNG images.
+  `@import` conditions, module scripts (Boa's module loader is async
+  and not yet wired), non-PNG images.
   HTML-string sessions still do not load
   subresources (external `<script src>` is a hard error there).
 - Images: PNG only, local/base64 data sources; no `srcset` or
@@ -88,11 +89,13 @@ or is absent; nothing below is presented as working.
   timers, `classList`, a static `children` `NodeList`, `insertBefore`,
   `remove`, a small `Event` object with `preventDefault`/
   `stopPropagation`, and a reviewed inline `style` property set.
-  Still absent: full CSSOM, live collections and mouse event
-  objects. `localStorage`/`sessionStorage` (insertion order, 5 MiB
-  quota, no disk persistence) and a read-only `history.length`/
-  `history.state` are implemented (ADR-0064); `pushState`/`back`/
-  `forward`/`go` are absent and throw. Script `fetch`
+  Still absent: full CSSOM, live collections, mouse event
+  objects and `dataset` (Boa has no Proxy). `localStorage`/
+  `sessionStorage` (insertion order, 5 MiB quota) and
+  `history.length`/`state`/`pushState`/`replaceState` are
+  implemented (ADR-0064, ADR-0065); `localStorage` persists per
+  origin in the profile, `history.state` is always `null`, and
+  `back`/`forward`/`go` are absent and throw. Script `fetch`
   is a synchronous host-backed minimum (GET/POST, `text()`/`json()`,
   `connect-src` checked), and `location` assignment plus anchor
   clicks queue navigations the shell then performs (ADR-0057).

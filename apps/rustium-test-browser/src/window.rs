@@ -289,12 +289,25 @@ impl App {
         if let Err(error) = self.profile.save_history(&self.history) {
             eprintln!("warning: saving history: {error}");
         }
+        if let Some(session) = self.session.as_ref()
+            && let Some(origin) = session.url().and_then(origin_key)
+            && let Err(error) = self
+                .profile
+                .save_storage(&origin, &session.local_storage_entries())
+        {
+            eprintln!("warning: saving web storage: {error}");
+        }
     }
 
     /// Loads a URL into a fresh navigation session (shared jar).
     fn load_url(&mut self, url: &str) {
         let viewport = self.current_viewport();
-        match PageSession::load_url_with_jar(url, viewport, Arc::clone(&self.jar)) {
+        // Seed localStorage for the origin from the on-disk profile
+        // before scripts run (ADR-0065).
+        let profile = self.profile.clone();
+        let storage_for = move |origin: &str| profile.load_storage(origin);
+        match PageSession::load_url_with_storage(url, viewport, Arc::clone(&self.jar), &storage_for)
+        {
             Ok(session) => {
                 if let Some(final_url) = session.url() {
                     self.history.push(final_url.to_owned());
@@ -512,6 +525,14 @@ impl App {
 }
 
 /// Document-scroll delta for a navigation key, if it is one.
+/// The origin key used for storage persistence (ADR-0065):
+/// `scheme://host[:port]`, or `None` if the URL has no origin.
+fn origin_key(url: &str) -> Option<String> {
+    rustium_security::Origin::parse(url)
+        .ok()
+        .map(|origin| origin.to_string())
+}
+
 fn scroll_delta(key: &Key, viewport: Size) -> Option<f32> {
     let page = (viewport.height * 0.9).max(1.0);
     match key {

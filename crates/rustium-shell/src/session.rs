@@ -262,6 +262,12 @@ fn origin_of(url: &str) -> Option<rustium_security::Origin> {
     rustium_security::Origin::parse(url).ok()
 }
 
+/// The storage key of a URL's origin (`scheme://host[:port]`,
+/// ADR-0065), or `None` when the URL has no origin.
+fn origin_key(url: &str) -> Option<String> {
+    origin_of(url).map(|origin| origin.to_string())
+}
+
 /// Escapes interpolated text for the error page (URLs and transport
 /// reasons are attacker-influenced strings).
 fn escape_html(text: &str) -> String {
@@ -434,10 +440,35 @@ impl PageSession {
     /// # Errors
     /// Same infrastructure failures as [`Self::load_url`].
     pub fn load_url_with_jar(url: &str, viewport: Size, jar: Arc<CookieJar>) -> Result<Self> {
+        Self::load_url_with_storage(url, viewport, jar, &|_origin| Vec::new())
+    }
+
+    /// Like [`Self::load_url_with_jar`], but seeds `localStorage` for
+    /// the loaded origin from a host callback *before* document
+    /// scripts run (ADR-0065 persistence). `storage_for` receives the
+    /// document origin (e.g. `https://example.com`) and returns the
+    /// persisted entries.
+    ///
+    /// # Errors
+    /// Same infrastructure failures as [`Self::load_url`].
+    pub fn load_url_with_storage(
+        url: &str,
+        viewport: Size,
+        jar: Arc<CookieJar>,
+        storage_for: &dyn Fn(&str) -> Vec<(String, String)>,
+    ) -> Result<Self> {
         match Self::fetch_document(url, &jar) {
             Ok((final_url, security, html)) => {
-                let mut session =
-                    Self::build(&html, viewport, security, Some((final_url.clone(), jar)))?;
+                let seeded =
+                    origin_key(&final_url).map_or_else(Vec::new, |origin| storage_for(&origin));
+                let mut session = Self::build_with_storage(
+                    &html,
+                    viewport,
+                    security,
+                    Some((final_url.clone(), jar)),
+                    &seeded,
+                    1,
+                )?;
                 session.url = Some(final_url);
                 // Scripts may queue a navigation during load
                 // (location assignment); follow it like a redirect
@@ -542,6 +573,20 @@ impl PageSession {
     #[must_use]
     pub fn url(&self) -> Option<&str> {
         self.url.as_deref()
+    }
+
+    /// The URL pushed by `history.pushState`/`replaceState`, if any
+    /// (ADR-0065). Applications record it in their history stack and
+    /// update the address bar without navigating.
+    pub fn take_pending_history_push(&mut self) -> Option<String> {
+        self.runtime.take_pending_history_push()
+    }
+
+    /// The session's current `localStorage` entries in insertion
+    /// order, for persistence (ADR-0065).
+    #[must_use]
+    pub fn local_storage_entries(&self) -> Vec<(String, String)> {
+        self.runtime.local_storage_entries()
     }
 
     /// Returns the underlying DOM state (for diagnostics/tests).
@@ -908,6 +953,11 @@ impl PageSession {
     /// (ADR-0057). Returns whether navigation happened (the
     /// session was replaced and already painted by `navigate`).
     fn process_pending_navigation(&mut self, viewport: Size) -> Result<bool> {
+        // `history.pushState`/`replaceState` (ADR-0065): update the
+        // reported URL without navigating.
+        if let Some(url) = self.runtime.take_pending_history_push() {
+            self.url = Some(url);
+        }
         let Some(url) = self.runtime.take_pending_navigation() else {
             return Ok(false);
         };

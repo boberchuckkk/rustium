@@ -89,6 +89,13 @@ Keep a Changelog; versions follow Semantic Versioning.
   same-origin navigations for `localStorage` only, and a read-only
   `history.length`/`history.state` surface; navigation methods are
   deliberately absent (ADR-0064). Storage is not persisted to disk.
+- `history.pushState`/`replaceState` update `location.href` without a
+  fetch (state objects are not stored; `history.state` is `null`);
+  `localStorage` persists per origin in the profile (`storage.txt`,
+  percent-encoded), seeded before document scripts run;
+  `document.documentElement`/`head`/`body` are properties,
+  `getElementsByClassName`/`getElementsByTagName` and
+  `Element.closest` are implemented (ADR-0065).
 - No version tag is associated with these changes.
 
 ### Changed
