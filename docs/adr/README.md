@@ -87,3 +87,4 @@ This directory records significant architectural decisions for Rustium.
 | ADR-0064| Web Storage and read-only `history` surface                          | Accepted |
 | ADR-0065| `pushState`/`replaceState`, storage persistence, DOM breadth        | Accepted |
 | ADR-0066| JPEG and GIF image decoding                                          | Accepted |
+| ADR-0067| ES module scripts                                                    | Accepted |

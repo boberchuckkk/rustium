@@ -24,11 +24,16 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
+use std::future::Future;
+use std::path::Path;
 use std::rc::{Rc, Weak};
 
 use boa_engine::{
     Context, JsNativeError, JsString, JsValue as BoaValue, NativeFunction, Source, js_string,
-    object::ObjectInitializer, property::Attribute, vm::RuntimeLimits,
+    module::{Module, ModuleLoader, ModuleRequest, Referrer},
+    object::ObjectInitializer,
+    property::Attribute,
+    vm::RuntimeLimits,
 };
 
 /// Version of the `rustium-js` crate (equal to the workspace version).
@@ -557,6 +562,71 @@ fn bridge_global_function(handle: HostHandle, method: &'static str) -> NativeFun
 /// share script state.
 pub struct JsRuntime {
     context: Context,
+    /// Module registry for `eval_module` (ADR-0067); installed on the
+    /// context at construction so module evaluation needs no rebuild.
+    pub(crate) modules: Rc<ModuleRegistry>,
+    /// Host hook returning module source for an absolute specifier.
+    pub(crate) module_source: Option<ModuleSourceFn>,
+}
+
+/// One module source fetched by the host (ADR-0067): source text and
+/// the *raw* import specifiers with their host-resolved absolute URLs
+/// (`None` means the host could not resolve the specifier).
+#[derive(Debug, Clone)]
+pub struct ModuleSource {
+    /// Module source text.
+    pub text: String,
+    /// `(raw specifier, resolved absolute specifier)` pairs.
+    pub imports: Vec<(String, Option<String>)>,
+}
+
+/// Host callback that returns a module's source and its resolved
+/// imports for an absolute module specifier (ADR-0067).
+pub type ModuleSourceFn = Rc<dyn Fn(&str) -> Result<ModuleSource, JsError>>;
+
+/// Module registry backing [`JsRuntime::eval_module`] (ADR-0067).
+/// Unlike Boa's file-path loaders it keys modules by their absolute
+/// URL and resolves each `(parent URL, raw specifier)` pair through
+/// the host, so http(s) specifiers work.
+struct ModuleRegistry {
+    modules: RefCell<HashMap<String, Module>>,
+    resolved: RefCell<HashMap<(String, String), String>>,
+}
+
+impl ModuleRegistry {
+    fn new() -> Self {
+        Self {
+            modules: RefCell::new(HashMap::new()),
+            resolved: RefCell::new(HashMap::new()),
+        }
+    }
+}
+
+impl ModuleLoader for ModuleRegistry {
+    fn load_imported_module(
+        self: Rc<Self>,
+        referrer: Referrer,
+        request: ModuleRequest,
+        _context: &RefCell<&mut Context>,
+    ) -> impl Future<Output = boa_engine::JsResult<Module>> {
+        let parent = referrer
+            .path()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let raw = request.specifier().to_std_string_escaped();
+        let found = self
+            .resolved
+            .borrow()
+            .get(&(parent, raw.clone()))
+            .cloned()
+            .and_then(|url| self.modules.borrow().get(&url).cloned());
+        let result = found.ok_or_else(|| {
+            JsNativeError::typ()
+                .with_message(format!("module import {raw:?} was not pre-loaded"))
+                .into()
+        });
+        async move { result }
+    }
 }
 
 impl fmt::Debug for JsRuntime {
@@ -584,9 +654,93 @@ impl JsRuntime {
     /// no engine-specific type crosses this boundary.
     #[must_use]
     pub fn with_limits(limits: JsLimits) -> Self {
-        let mut context = Context::default();
+        let modules = Rc::new(ModuleRegistry::new());
+        let context = boa_engine::context::ContextBuilder::new()
+            .module_loader(modules.clone())
+            .build()
+            .unwrap_or_else(|_| Context::default());
+        let mut context = context;
         context.set_runtime_limits(limits.to_boa());
-        Self { context }
+        Self {
+            context,
+            modules,
+            module_source: None,
+        }
+    }
+
+    /// Installs module support (ADR-0067): `source_for` returns a
+    /// module's source text and its resolved imports for an absolute
+    /// specifier. `eval_module` then pre-loads the whole graph.
+    pub fn set_module_loader(&mut self, source_for: ModuleSourceFn) {
+        self.module_source = Some(source_for);
+    }
+
+    /// Evaluates `specifier` as an ES module: pre-loads its graph
+    /// through the installed loader, links and evaluates it, then
+    /// drains jobs.
+    ///
+    /// # Errors
+    /// Returns [`JsError`] when no loader is installed, when the graph
+    /// cannot be resolved/parsed, or when linking/evaluation throws.
+    pub fn eval_module(&mut self, specifier: &str) -> Result<Value, JsError> {
+        let Some(source_for) = self.module_source.clone() else {
+            return Err(JsError::new(
+                "module evaluation requires an installed module loader",
+            ));
+        };
+        let modules = Rc::clone(&self.modules);
+        let mut queue = vec![specifier.to_owned()];
+        let mut seen = std::collections::HashSet::new();
+        let mut budget = 256_usize;
+        let mut root = None;
+        while let Some(url) = queue.pop() {
+            if !seen.insert(url.clone()) {
+                continue;
+            }
+            if budget == 0 {
+                return Err(JsError::new("module graph exceeds 256 modules"));
+            }
+            budget -= 1;
+            let source = source_for(&url)?;
+            // Parse with the URL as `path`: Boa hands it back as the
+            // referrer path, which is how the registry keys imports.
+            let module = Module::parse(
+                Source::from_bytes(source.text.as_bytes()).with_path(Path::new(&url)),
+                None,
+                &mut self.context,
+            )
+            .map_err(|error| JsError::new(error.to_string()))?;
+            for (raw, resolved) in &source.imports {
+                if let Some(resolved) = resolved {
+                    modules
+                        .resolved
+                        .borrow_mut()
+                        .insert((url.clone(), raw.clone()), resolved.clone());
+                    if !seen.contains(resolved) {
+                        queue.push(resolved.clone());
+                    }
+                }
+            }
+            if url == specifier {
+                root = Some(module.clone());
+            }
+            modules.modules.borrow_mut().insert(url, module);
+        }
+        let Some(root) = root else {
+            return Err(JsError::new(format!(
+                "module {specifier} was not registered"
+            )));
+        };
+        let promise = root.load_link_evaluate(&mut self.context);
+        self.context
+            .run_jobs()
+            .map_err(|error| JsError::new(error.to_string()))?;
+        if let Some(failure) = promise.state().as_rejected() {
+            return Err(JsError::new(format!(
+                "module evaluation failed: {failure:?}"
+            )));
+        }
+        Ok(Value::Undefined)
     }
 
     /// Evaluates `source` in this runtime's realm and converts the
@@ -1116,5 +1270,39 @@ mod tests {
             .eval("Promise.resolve().then(function () { while (true) {} });")
             .expect("promise scheduling");
         assert!(runtime.run_jobs().is_err());
+    }
+
+    #[test]
+    fn modules_load_through_the_host_callback() {
+        let mut runtime = JsRuntime::new();
+        runtime.set_module_loader(Rc::new(|specifier: &str| {
+            Ok(match specifier {
+                "https://app.example/main.js" => ModuleSource {
+                    text:
+                        "import { label } from './helper.js'; globalThis.__module_result = label;"
+                            .to_owned(),
+                    imports: vec![(
+                        "./helper.js".to_owned(),
+                        Some("https://app.example/helper.js".to_owned()),
+                    )],
+                },
+                "https://app.example/helper.js" => ModuleSource {
+                    text: "export const label = 'loaded';".to_owned(),
+                    imports: Vec::new(),
+                },
+                other => return Err(JsError::new(format!("no such module {other}"))),
+            })
+        }));
+        runtime
+            .eval_module("https://app.example/main.js")
+            .expect("module graph executes");
+        let value = runtime.eval("globalThis.__module_result").expect("read");
+        assert_eq!(value, Value::String("loaded".to_owned()));
+        // A missing module fails loudly.
+        assert!(
+            runtime
+                .eval_module("https://app.example/missing.js")
+                .is_err()
+        );
     }
 }

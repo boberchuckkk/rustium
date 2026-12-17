@@ -37,6 +37,9 @@ pub(crate) struct Loader {
     jar: Arc<CookieJar>,
     text_cache: HashMap<String, String>,
     image_cache: HashMap<String, rustium_image::ImageData>,
+    /// Module diagnostics collected during document assembly (ADR-0067),
+    /// drained into the session's `load_errors`.
+    module_errors: Vec<String>,
 }
 
 impl Loader {
@@ -63,6 +66,7 @@ impl Loader {
             jar,
             text_cache: HashMap::new(),
             image_cache: HashMap::new(),
+            module_errors: Vec::new(),
         })
     }
 
@@ -71,6 +75,11 @@ impl Loader {
     #[must_use]
     pub(crate) fn jar(&self) -> Arc<CookieJar> {
         Arc::clone(&self.jar)
+    }
+
+    /// Drains module diagnostics collected during assembly (ADR-0067).
+    pub(crate) fn take_module_errors(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.module_errors)
     }
 
     /// Resolves `reference` against the document base URL. Only
@@ -385,6 +394,10 @@ pub(crate) fn collect_stylesheets(
 /// are checked against `script-src` before fetching; blocked or
 /// failed scripts are diagnostics and are skipped (unlike the
 /// no-loader path, where any `src=` aborts the session).
+///
+/// `<script type="module">` elements are excluded here and executed
+/// through the module path (ADR-0067): a module is an entry point by
+/// its absolute URL, so it needs the loader, not a source list.
 pub(crate) fn collect_scripts(tree: &Tree, loader: &mut Loader) -> (Vec<String>, Vec<String>) {
     let mut sources = Vec::new();
     let mut errors = Vec::new();
@@ -393,6 +406,9 @@ pub(crate) fn collect_scripts(tree: &Tree, loader: &mut Loader) -> (Vec<String>,
             continue;
         };
         if element.namespace != Namespace::Html || element.local_name != "script" {
+            continue;
+        }
+        if is_module_script(tree.attribute(node, "type")) {
             continue;
         }
         if !is_javascript_type(tree.attribute(node, "type")) {
@@ -436,6 +452,61 @@ pub(crate) fn collect_scripts(tree: &Tree, loader: &mut Loader) -> (Vec<String>,
     (sources, errors)
 }
 
+/// Collects ES module entry points (ADR-0067) in document order:
+/// absolute URLs of `<script type="module" src>`. Inline modules are
+/// reported as unsupported diagnostics (they would need a synthetic
+/// URL for their specifiers) instead of being silently ignored.
+pub(crate) fn collect_module_entries(tree: &Tree, loader: &mut Loader) -> Vec<String> {
+    let mut entries = Vec::new();
+    for node in tree.descendants(tree.document()) {
+        let Some(element) = tree.element(node) else {
+            continue;
+        };
+        if element.namespace != Namespace::Html || element.local_name != "script" {
+            continue;
+        }
+        if !is_module_script(tree.attribute(node, "type")) {
+            continue;
+        }
+        let Some(src) = tree.attribute(node, "src") else {
+            let text: String = tree
+                .children(node)
+                .iter()
+                .filter_map(|&child| tree.text(child))
+                .collect();
+            if !text.trim().is_empty() {
+                note_unsupported_inline_module(loader, "inline module script");
+            }
+            continue;
+        };
+        match loader.resolve(src) {
+            Some(absolute) => {
+                if loader.allows(CspDirective::Script, &absolute) {
+                    entries.push(absolute);
+                } else {
+                    note_unsupported_inline_module(
+                        loader,
+                        &format!("module {absolute} blocked by CSP"),
+                    );
+                }
+            }
+            None => note_unsupported_inline_module(
+                loader,
+                &format!(
+                    "module {src:?} cannot be resolved against {}",
+                    loader.base_url
+                ),
+            ),
+        }
+    }
+    entries
+}
+
+/// Records module diagnostics on the loader's error list (ADR-0067).
+fn note_unsupported_inline_module(loader: &mut Loader, reason: &str) {
+    loader.module_errors.push(reason.to_owned());
+}
+
 fn is_javascript_type(raw: Option<&str>) -> bool {
     match raw {
         None => true,
@@ -458,10 +529,142 @@ fn is_javascript_type(raw: Option<&str>) -> bool {
     }
 }
 
+/// Checks `type` for the module script kind (ADR-0067).
+pub(crate) fn is_module_script(raw: Option<&str>) -> bool {
+    raw.is_some_and(|value| {
+        value
+            .split(';')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .eq_ignore_ascii_case("module")
+    })
+}
+
+/// Extracts the specifiers of static `import`/`export … from`
+/// declarations from module source text (ADR-0067). A small scanner
+/// for the pre-loading walk, not a full parser: it tracks comments,
+/// string and template literals, and skips dynamic `import(...)`.
+pub(crate) fn module_specifiers(source: &str) -> Vec<String> {
+    let mut specifiers = Vec::new();
+    let bytes = source.as_bytes();
+    let mut index = 0_usize;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'/' if bytes.get(index + 1) == Some(&b'/') => {
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                index += 2;
+                while index < bytes.len()
+                    && !(bytes[index] == b'*' && bytes.get(index + 1) == Some(&b'/'))
+                {
+                    index += 1;
+                }
+                index = (index + 2).min(bytes.len());
+            }
+            quote @ (b'"' | b'\'' | b'`') => {
+                index += 1;
+                while index < bytes.len() && bytes[index] != quote {
+                    if bytes[index] == b'\\' {
+                        index += 1;
+                    }
+                    index += 1;
+                }
+                index = (index + 1).min(bytes.len());
+            }
+            byte if byte.is_ascii_alphabetic() || byte == b'_' => {
+                let start = index;
+                while index < bytes.len()
+                    && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+                {
+                    index += 1;
+                }
+                let word = &source[start..index];
+                if (word == "import" || word == "export")
+                    && let Some((specifier, next)) = scan_specifier(source, index, word == "export")
+                {
+                    if is_relative_specifier(&specifier) {
+                        specifiers.push(specifier);
+                    }
+                    index = next;
+                }
+            }
+            _ => index += 1,
+        }
+    }
+    specifiers
+}
+
+/// Finds the quoted specifier after `start`. For `import` statements a
+/// bare string is accepted (a `(` right after `import` is a dynamic
+/// import, skipped); for `export` the search starts at the first
+/// `from`.
+fn scan_specifier(source: &str, start: usize, needs_from: bool) -> Option<(String, usize)> {
+    let rest = &source[start..];
+    if !needs_from && rest.trim_start().starts_with('(') {
+        return None;
+    }
+    let quote_index = if needs_from {
+        let from = rest.find("from")?;
+        let after_from = &rest[from + "from".len()..];
+        if !after_from.starts_with(['"', '\'', ' ']) {
+            return None;
+        }
+        from + "from".len() + after_from.find(['"', '\''])?
+    } else {
+        rest.find(['"', '\''])?
+    };
+    let quote = rest.as_bytes()[quote_index];
+    let body = &rest[quote_index + 1..];
+    let end = body.as_bytes().iter().position(|&byte| byte == quote)?;
+    Some((body[..end].to_owned(), start + quote_index + 1 + end + 1))
+}
+
+/// Relative (`./`, `../`) or root-relative (`/`) specifiers that the
+/// host can resolve against the module's URL.
+fn is_relative_specifier(specifier: &str) -> bool {
+    specifier.starts_with("./") || specifier.starts_with("../") || specifier.starts_with('/')
+}
+
 /// `FetchHost` backed by a navigation session's [`Loader`]
 /// (script `fetch()`, ADR-0057).
 pub(crate) struct LoaderFetchHost {
     loader: Rc<std::cell::RefCell<Loader>>,
+}
+
+/// Module source provider backed by a navigation session's [`Loader`]
+/// (ADR-0067): fetches a module by absolute URL, checks `script-src`,
+/// and resolves its relative imports against that module's URL — the
+/// same policy path as classic scripts.
+pub(crate) struct LoaderModuleHost {
+    loader: Rc<std::cell::RefCell<Loader>>,
+}
+
+impl LoaderModuleHost {
+    pub(crate) fn new(loader: Rc<std::cell::RefCell<Loader>>) -> Self {
+        Self { loader }
+    }
+}
+
+impl LoaderModuleHost {
+    pub(crate) fn source(&self, specifier: &str) -> Result<rustium_webapi::ModuleSource, String> {
+        let mut loader = self.loader.borrow_mut();
+        if !loader.allows(CspDirective::Script, specifier) {
+            return Err(format!("module {specifier} blocked by CSP"));
+        }
+        let text = loader.fetch_text(specifier)?;
+        let imports = module_specifiers(&text)
+            .into_iter()
+            .map(|raw| {
+                let resolved = Loader::resolve_against(&raw, specifier);
+                (raw, resolved)
+            })
+            .collect();
+        Ok(rustium_webapi::ModuleSource { text, imports })
+    }
 }
 
 impl LoaderFetchHost {
@@ -518,5 +721,25 @@ impl rustium_layout::ImageResolver for LoaderImageResolver<'_> {
             return Err(format!("blocked by CSP: image {absolute}"));
         }
         loader.fetch_image(&absolute)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::module_specifiers;
+
+    #[test]
+    fn module_specifiers_scan_relative_imports_only() {
+        let source = "import { a } from './a.js';\n\
+            export { b } from \"/lib/b.js\";\n\
+            import 'pkg';\n\
+            // import { c } from './comment.js';\n\
+            /* import { d } from './block.js'; */\n\
+            import(\"./dynamic.js\");\n\
+            const s = `import x from './template.js'`;\n";
+        assert_eq!(
+            module_specifiers(source),
+            vec!["./a.js".to_owned(), "/lib/b.js".to_owned()]
+        );
     }
 }

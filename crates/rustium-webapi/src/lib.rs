@@ -22,6 +22,14 @@ use std::rc::Rc;
 use rustium_core::{Error, Result};
 use rustium_dom::{Event, EventFlags, EventRegistry, NodeId, NodeKind, Tree};
 use rustium_js::{HostBridge, HostHandle, JsError, JsRuntime, Value};
+
+/// Host callback returning a module source for an absolute specifier
+/// (ADR-0067); `Err` is a human-readable load failure.
+pub type ModuleSourceFn = Rc<dyn Fn(&str) -> std::result::Result<ModuleSource, String>>;
+
+/// Re-exported module source description for host module loaders
+/// (ADR-0067); keeps `rustium-js` out of embedder dependency lists.
+pub use rustium_js::ModuleSource;
 use rustium_security::{CspDirective, CspPolicy, FetchDecision, FetchPolicy, Origin};
 
 /// Version of the `rustium-webapi` crate (equal to the workspace version).
@@ -2053,6 +2061,39 @@ impl ScriptRuntime {
             .define_host_function("__rustiumFetchSync", 4, handle, "fetchSync");
         self.runtime.eval(FETCH_SHIM).map_err(js_to_error)?;
         Ok(())
+    }
+
+    /// Installs ES module support (ADR-0067). `source_for` returns a
+    /// module's source text and the specifiers it imports (resolved to
+    /// absolute URLs by the host), which lets `eval_module` pre-load
+    /// the graph before linking.
+    ///
+    /// # Errors
+    /// Returns [`Error::Js`] when a module in `entry`'s graph fails to
+    /// load, parse, link or evaluate. Scripts must still be enabled by
+    /// the document policy.
+    pub fn set_module_host(&mut self, source_for: ModuleSourceFn) {
+        self.runtime
+            .set_module_loader(Rc::new(move |specifier: &str| {
+                source_for(specifier).map_err(JsError::new)
+            }));
+    }
+
+    /// Evaluates `specifier` as an ES module entry point (ADR-0067).
+    ///
+    /// # Errors
+    /// Returns [`Error::Js`] when modules are not installed, the graph
+    /// is invalid, or a module throws (including CSP-blocked inline
+    /// scripts, matching `execute`).
+    pub fn execute_module(&mut self, specifier: &str) -> Result<()> {
+        let policy = self.bridge.borrow().policy.clone();
+        if !policy.csp.allows_inline_script(&policy.document) {
+            return Err(Error::Js("blocked by CSP: inline script".to_owned()));
+        }
+        self.runtime
+            .eval_module(specifier)
+            .map(|_| ())
+            .map_err(js_to_error)
     }
 
     /// Advances the virtual clock by `delta_ms` and fires due timers.

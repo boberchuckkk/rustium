@@ -212,6 +212,29 @@ impl Router {
                                                     .as_ref(),
                                             ),
                                         ),
+                                        "/modulepage" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"<!DOCTYPE html><html><body><p id=\"s\">initial</p><script type=\"module\" src=\"/mods/main.mjs\"></script></body></html>"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/mods/main.mjs" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"import { label } from './helper.mjs'; document.getElementById('s').textContent = label;"
+                                                    .as_ref(),
+                                            ),
+                                        ),
+                                        "/mods/helper.mjs" => (
+                                            StatusCode::OK,
+                                            vec![],
+                                            Bytes::from_static(
+                                                b"export const label = 'module executed';".as_ref(),
+                                            ),
+                                        ),
                                         "/pushpage" => (
                                             StatusCode::OK,
                                             vec![],
@@ -1006,6 +1029,32 @@ fn css_import_cycle_is_diagnostic_not_hang() {
             }
         ),
         "cyclic sheet's own rules must still apply"
+    );
+}
+
+#[test]
+fn module_script_with_import_executes() {
+    let server = Router::start();
+    let session =
+        PageSession::load_url(&format!("{}/modulepage", server.base), VIEWPORT).expect("load");
+    assert_eq!(
+        session.load_errors(),
+        Vec::<String>::new(),
+        "{:?}",
+        session.load_errors()
+    );
+    assert_eq!(
+        session.script_errors(),
+        Vec::<String>::new(),
+        "{:?}",
+        session.script_errors()
+    );
+    assert!(
+        page_texts(&session)
+            .iter()
+            .any(|t| t.contains("module executed")),
+        "the module graph must execute and mutate the DOM: {:?}",
+        page_texts(&session)
     );
 }
 

@@ -1,6 +1,6 @@
 # Rustium — known limitations
 
-Current through ADR-0066 (2026-12-16). The v0.1.0 tag remains
+Current through ADR-0067 (2026-12-16). The v0.1.0 tag remains
 a historical baseline; the entries below describe current HEAD.
 
 This list is intentionally explicit. Unsupported behavior fails loudly
@@ -63,8 +63,10 @@ or is absent; nothing below is presented as working.
   sheet's URL, with cycle/depth diagnostics (ADR-0062); media
   conditions on links, style elements and imports gate fetching
   and application (ADR-0063). Still absent: supports/layer
-  `@import` conditions, module scripts (Boa's module loader is async
-  and not yet wired), non-PNG images.
+  `@import` conditions. `<script type="module" src>` executes with
+  relative imports resolved against each module URL (ADR-0067);
+  inline modules, bare specifiers/import maps and dynamic `import()`
+  remain unsupported.
   HTML-string sessions still do not load
   subresources (external `<script src>` is a hard error there).
 - Images: PNG, JPEG and GIF (first frame), local/base64/network

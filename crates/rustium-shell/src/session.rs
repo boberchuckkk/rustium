@@ -358,6 +358,10 @@ impl PageSession {
                 runtime.set_fetch_host(Rc::new(crate::loader::LoaderFetchHost::new(Rc::clone(
                     &cell,
                 ))))?;
+                let module_host = crate::loader::LoaderModuleHost::new(Rc::clone(&cell));
+                runtime.set_module_host(Rc::new(move |specifier: &str| {
+                    module_host.source(specifier)
+                }));
                 Some(cell)
             }
             None => None,
@@ -378,6 +382,25 @@ impl PageSession {
             if let Err(error) = runtime.execute(source) {
                 script_errors.push(error.to_string());
             }
+        }
+        // ES modules (ADR-0067): each `<script type="module" src>`
+        // (or an inline module with a base URL) is an entry point.
+        // Collect first, then execute: the module host re-borrows the
+        // loader, so no loader borrow may be held across execution.
+        let module_entries = match &loader {
+            Some(cell) => {
+                crate::loader::collect_module_entries(&parsed.tree, &mut cell.borrow_mut())
+            }
+            None => Vec::new(),
+        };
+        for entry in &module_entries {
+            if let Err(error) = runtime.execute_module(entry) {
+                script_errors.push(error.to_string());
+            }
+        }
+        if let Some(cell) = &loader {
+            let module_errors = cell.borrow_mut().take_module_errors();
+            load_errors.extend(module_errors);
         }
         let document = state.borrow().tree.document();
         let _ = runtime.dispatch_event(document, "load")?;

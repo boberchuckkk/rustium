@@ -99,6 +99,10 @@ Keep a Changelog; versions follow Semantic Versioning.
 - JPEG and GIF image decoding (`zune-jpeg`, `gif`) behind a
   format-sniffing `rustium_image::decode_image`; network, data-URL and
   local image sources accept PNG/JPEG/GIF (ADR-0066).
+- ES module scripts: `<script type="module" src>` executes through a
+  custom Boa module loader with host-resolved, sheet-relative
+  specifiers (cookies/CSP per fetch); inline modules and bare
+  specifiers remain unsupported (ADR-0067).
 - No version tag is associated with these changes.
 
 ### Changed
